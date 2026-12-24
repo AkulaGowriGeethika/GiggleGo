@@ -11,6 +11,7 @@ object NotificationChannels {
     const val KIDS_MISSIONS = "gigglego_kids_missions"
     const val KIDS_REWARDS = "gigglego_kids_rewards"
     const val KIDS_GIFTS = "gigglego_kids_gifts"
+    const val KIDS_SCREEN_BREAK = "gigglego_kids_screenbreak"
 
     // Parent app channels (all configured with VISIBILITY_PRIVATE for lock-screen privacy)
     const val PARENT_APPROVALS = "gigglego_parent_approvals"
@@ -44,6 +45,14 @@ object NotificationChannels {
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
                     description = "Gift approvals, dispatch, and delivery status"
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                },
+                NotificationChannel(
+                    KIDS_SCREEN_BREAK,
+                    "Screen Break Monitoring",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Transparent status indicator while active screen-time monitoring is enabled"
                     lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 },
             ),

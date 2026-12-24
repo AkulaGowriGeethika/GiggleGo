@@ -8,8 +8,10 @@ import {
   Compass,
   Flame,
   Gift,
+  Heart,
   LogOut,
   PauseCircle,
+  Search,
   ShieldCheck,
   Sparkles,
   Target,
@@ -32,11 +34,13 @@ import {
   listProducts,
   listSubmissions,
   listWalletLedger,
+  listWishlist,
   markAllChildNotificationsRead,
   markChildNotificationRead,
   requestGiftRedemption,
   saveNotificationPrefs,
   submitMissionProof,
+  toggleWishlistItem,
   updateChildAvatar,
 } from '../../lib/gigglegoService';
 import {
@@ -47,13 +51,16 @@ import {
   ChildProfile,
   DeviceToken,
   GENERATED_ASSETS,
+  GIFT_CATEGORIES,
   GiftOrder,
   MISSION_CATEGORIES,
   Mission,
   MissionCategory,
   NotificationPreferences,
   Product,
+  REWARD_TYPE_LABELS,
   RestrictionPolicy,
+  RewardType,
   TaskSubmission,
   WalletLedgerEntry,
 } from '../../types/gigglego';
@@ -61,6 +68,7 @@ import { AVATAR_OPTIONS, AvatarBadge } from '../../components/ui/AvatarBadge';
 import { NotificationPreferencesPanel } from '../../components/ui/NotificationPreferencesPanel';
 import { ProductVisual } from '../../components/ui/ProductVisual';
 import { useToast } from '../../components/ui/ToastProvider';
+import { GiftDetailModal } from './components/GiftDetailModal';
 import { MissionModal } from './components/MissionModal';
 
 type KidsTab = 'home' | 'missions' | 'rewards' | 'shop' | 'avatar';
@@ -96,12 +104,21 @@ export function KidsApp() {
   const [requestingGiftId, setRequestingGiftId] = useState<string | null>(null);
   const [celebrationText, setCelebrationText] = useState<string | null>(null);
 
+  // Marketplace state
+  const [wishlistIds, setWishlistIds] = useState<Set<string>>(new Set());
+  const [giftSearch, setGiftSearch] = useState('');
+  const [giftCategory, setGiftCategory] = useState<string>('ALL');
+  const [giftTypeFilter, setGiftTypeFilter] = useState<'ALL' | RewardType>('ALL');
+  const [giftSort, setGiftSort] = useState<'FEATURED' | 'PRICE_ASC' | 'PRICE_DESC' | 'NAME'>('FEATURED');
+  const [ageMatchOnly, setAgeMatchOnly] = useState(true);
+  const [selectedGift, setSelectedGift] = useState<Product | null>(null);
+
   const loadKidsData = useCallback(async () => {
     if (!user || !childLink) return;
     setLoadingData(true);
     setLoadError('');
     try {
-      const [profile, pol, mList, pList, subs, led, ord, notifs, prefs, tokens, asg] = await Promise.all([
+      const [profile, pol, mList, pList, subs, led, ord, notifs, prefs, tokens, asg, wish] = await Promise.all([
         getChildProfile(childLink.parentId, childLink.childId),
         getRestrictionPolicy(childLink.parentId, childLink.childId),
         listMissions(),
@@ -113,6 +130,7 @@ export function KidsApp() {
         getNotificationPrefs(user.uid),
         listDeviceTokens(user.uid),
         listAssignedTasks(childLink.parentId, childLink.childId).catch(() => []),
+        listWishlist(childLink.parentId, childLink.childId).catch(() => []),
       ]);
       setChild(profile);
       setPolicy(pol);
@@ -125,6 +143,7 @@ export function KidsApp() {
       setNotifPrefs(prefs);
       setDeviceTokens(tokens);
       setAssignedTasks(asg.filter((t) => t.status !== 'CANCELLED'));
+      setWishlistIds(new Set(wish.map((w) => w.productId)));
     } catch (err) {
       setLoadError(formatFriendlyError(err));
     } finally {
@@ -198,10 +217,50 @@ export function KidsApp() {
     [submissions],
   );
 
-  const suitableProducts = useMemo(
-    () => products.filter((p) => p.ageSuitability.includes(ageGroup)),
-    [products, ageGroup],
-  );
+  const filteredProducts = useMemo(() => {
+    const q = giftSearch.trim().toLowerCase();
+    const list = products.filter((p) => {
+      if (ageMatchOnly && !p.ageSuitability.includes(ageGroup)) return false;
+      if (giftCategory === 'WISHLIST' && !wishlistIds.has(p.productId)) return false;
+      if (giftCategory !== 'ALL' && giftCategory !== 'WISHLIST' && p.category !== giftCategory) return false;
+      if (giftTypeFilter !== 'ALL' && (p.rewardType ?? 'PHYSICAL') !== giftTypeFilter) return false;
+      if (q) {
+        const hay = `${p.name} ${p.description} ${p.category} ${p.voucherProvider ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      if (giftSort === 'PRICE_ASC') return a.priceCoins - b.priceCoins;
+      if (giftSort === 'PRICE_DESC') return b.priceCoins - a.priceCoins;
+      if (giftSort === 'NAME') return a.name.localeCompare(b.name);
+      return Number(Boolean(b.featured)) - Number(Boolean(a.featured)) || a.priceCoins - b.priceCoins;
+    });
+  }, [products, ageGroup, ageMatchOnly, giftCategory, giftTypeFilter, giftSearch, giftSort, wishlistIds]);
+
+  const handleToggleWishlist = async (product: Product) => {
+    if (!childLink) return;
+    const isSaved = wishlistIds.has(product.productId);
+    setWishlistIds((prev) => {
+      const next = new Set(prev);
+      if (isSaved) next.delete(product.productId);
+      else next.add(product.productId);
+      return next;
+    });
+    try {
+      await toggleWishlistItem(childLink.parentId, childLink.childId, product.productId, !isSaved);
+      notify(isSaved ? 'Removed from wishlist.' : 'Saved to your wishlist!', 'info');
+    } catch (err) {
+      // Revert optimistic toggle
+      setWishlistIds((prev) => {
+        const next = new Set(prev);
+        if (isSaved) next.add(product.productId);
+        else next.delete(product.productId);
+        return next;
+      });
+      notify(formatFriendlyError(err), 'error');
+    }
+  };
 
   const triggerCelebration = (msg: string) => {
     setCelebrationText(msg);
@@ -1076,64 +1135,223 @@ export function KidsApp() {
 
         {/* GIFT MARKETPLACE */}
         {activeTab === 'shop' && (
-          <div className="space-y-8">
+          <div className="space-y-6">
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">Gift Shop</h1>
+                <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
+                  Gifts & Rewards Marketplace
+                </h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Pick a real gift and your parent will review and approve your request.
+                  Explore toys, books, sports, workshops, and family outings. Your parent approves every request.
                 </p>
               </div>
-              <div className="text-sm font-semibold text-slate-900 tabular-nums flex items-center gap-1.5">
-                <Coins className="h-4 w-4 text-amber-600" /> {child.coinBalance} coins available
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-right">
+                <p className="text-[11px] font-medium text-amber-800">My Earned GiggleCoins</p>
+                <p className="font-mono text-base font-bold text-amber-950 tabular-nums inline-flex items-center gap-1.5">
+                  <Coins className="h-4 w-4 text-amber-600" /> {child.coinBalance}
+                </p>
               </div>
             </div>
 
-            {suitableProducts.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
-                <p className="text-sm text-slate-600">No gifts listed for your age group yet.</p>
+            {/* Search, Type, Sort & Age Filter Bar */}
+            <div className="grid gap-3 md:grid-cols-12 items-center rounded-2xl border border-slate-200 bg-white p-3.5">
+              <div className="md:col-span-5 relative">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={giftSearch}
+                  onChange={(e) => setGiftSearch(e.target.value)}
+                  placeholder="Search gifts, passes, kits, workshops..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <select
+                  value={giftTypeFilter}
+                  onChange={(e) => setGiftTypeFilter(e.target.value as 'ALL' | RewardType)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                >
+                  <option value="ALL">All reward types</option>
+                  <option value="PHYSICAL">Physical gifts</option>
+                  <option value="EXPERIENCE">Experience passes</option>
+                  <option value="VOUCHER">Vouchers & tickets</option>
+                </select>
+              </div>
+              <div className="md:col-span-3">
+                <select
+                  value={giftSort}
+                  onChange={(e) => setGiftSort(e.target.value as 'FEATURED' | 'PRICE_ASC' | 'PRICE_DESC' | 'NAME')}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                >
+                  <option value="FEATURED">Sort: Featured first</option>
+                  <option value="PRICE_ASC">Price: Low to High</option>
+                  <option value="PRICE_DESC">Price: High to Low</option>
+                  <option value="NAME">Name: A to Z</option>
+                </select>
+              </div>
+              <div className="md:col-span-2 flex justify-end">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={ageMatchOnly}
+                    onChange={(e) => setAgeMatchOnly(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-teal-600"
+                  />
+                  My age only
+                </label>
+              </div>
+            </div>
+
+            {/* 9-Category Strip + Wishlist */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <button
+                type="button"
+                onClick={() => setGiftCategory('ALL')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  giftCategory === 'ALL'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                All rewards
+              </button>
+              <button
+                type="button"
+                onClick={() => setGiftCategory('WISHLIST')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  giftCategory === 'WISHLIST'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-white border border-slate-200 text-rose-700 hover:bg-rose-50'
+                }`}
+              >
+                <Heart className={`h-3.5 w-3.5 ${giftCategory === 'WISHLIST' ? 'fill-white' : ''}`} />
+                Wishlist ({wishlistIds.size})
+              </button>
+              {GIFT_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setGiftCategory(cat)}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    giftCategory === cat
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            {/* Product Grid */}
+            {filteredProducts.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center space-y-2">
+                <p className="text-sm font-medium text-slate-700">
+                  {giftCategory === 'WISHLIST'
+                    ? 'Your wishlist is empty. Tap the heart on any gift to save it for later!'
+                    : 'No rewards match these filters right now.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGiftSearch('');
+                    setGiftCategory('ALL');
+                    setGiftTypeFilter('ALL');
+                    setAgeMatchOnly(false);
+                  }}
+                  className="text-xs font-semibold text-teal-700 hover:underline"
+                >
+                  Clear filters
+                </button>
               </div>
             ) : (
               <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                {suitableProducts.map((p) => {
+                {filteredProducts.map((p) => {
                   const canAfford = child.coinBalance >= p.priceCoins;
                   const outOfStock = p.stockQuantity < 1;
+                  const isSaved = wishlistIds.has(p.productId);
+                  const isExpired = Boolean(p.expiryDate && p.expiryDate < todayKey);
                   return (
                     <div
                       key={p.productId}
-                      className="group rounded-2xl border border-slate-200 bg-white overflow-hidden flex flex-col"
+                      className="group rounded-2xl border border-slate-200 bg-white overflow-hidden flex flex-col hover:border-teal-400 transition-colors"
                     >
-                      <ProductVisual product={p} className="aspect-[4/3]" />
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedGift(p)}
+                          className="block w-full text-left"
+                        >
+                          <ProductVisual product={p} className="aspect-[4/3]" showTypeTag />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleWishlist(p)}
+                          className="absolute right-2.5 top-2.5 flex h-8 w-8 items-center justify-center rounded-full bg-white/90 border border-slate-200 text-slate-600 hover:text-rose-600 transition-colors"
+                          aria-label={isSaved ? 'Remove from wishlist' : 'Save to wishlist'}
+                        >
+                          <Heart className={`h-4 w-4 ${isSaved ? 'fill-rose-500 text-rose-500' : ''}`} />
+                        </button>
+                      </div>
                       <div className="p-5 flex-1 flex flex-col justify-between">
-                        <div>
-                          <div className="text-xs text-slate-500 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedGift(p)}
+                          className="text-left block w-full"
+                        >
+                          <div className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5 flex-wrap">
                             <span>{p.category}</span>
                             <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">
-                              {outOfStock ? 'Out of stock' : `${p.stockQuantity} in stock`}
+                            <span className={`tabular-nums ${outOfStock || isExpired ? 'text-rose-700 font-semibold' : ''}`}>
+                              {isExpired ? 'Expired' : outOfStock ? 'Out of stock' : `${p.stockQuantity} left`}
                             </span>
+                            {p.featured && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-700 font-semibold">Featured</span>
+                              </>
+                            )}
                           </div>
-                          <h3 className="font-display text-lg font-bold text-slate-900 mt-1">{p.name}</h3>
-                          <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">{p.description}</p>
-                        </div>
-                        <div className="mt-5 flex items-center justify-between gap-3">
+                          <h3 className="font-display text-lg font-bold text-slate-900 mt-1 line-clamp-1">
+                            {p.name}
+                          </h3>
+                          <p className="text-xs text-slate-600 mt-1.5 leading-relaxed line-clamp-2">
+                            {p.description}
+                          </p>
+                          <p className="text-[11px] text-slate-400 mt-2">
+                            {p.rewardType ? REWARD_TYPE_LABELS[p.rewardType] : 'Physical gift'}
+                            {p.expiryDate ? ` · Valid until ${p.expiryDate}` : ''}
+                          </p>
+                        </button>
+                        <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                           <span className="font-mono text-sm font-bold text-amber-800 tabular-nums">
                             {p.priceCoins} coins
                           </span>
-                          <button
-                            type="button"
-                            disabled={outOfStock || !canAfford || requestingGiftId === p.productId}
-                            onClick={() => void handleRequestGift(p)}
-                            className={`rounded-xl px-4 py-2 text-xs font-bold transition-colors disabled:opacity-45 ${accentBtn}`}
-                          >
-                            {outOfStock
-                              ? 'Sold out'
-                              : !canAfford
-                                ? `Need ${p.priceCoins - child.coinBalance} more`
-                                : requestingGiftId === p.productId
-                                  ? 'Requesting...'
-                                  : 'Request gift'}
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedGift(p)}
+                              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              Details
+                            </button>
+                            <button
+                              type="button"
+                              disabled={outOfStock || isExpired || !canAfford || requestingGiftId === p.productId}
+                              onClick={() => void handleRequestGift(p)}
+                              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors disabled:opacity-45 ${accentBtn}`}
+                            >
+                              {isExpired
+                                ? 'Expired'
+                                : outOfStock
+                                  ? 'Sold out'
+                                  : !canAfford
+                                    ? `+${p.priceCoins - child.coinBalance} needed`
+                                    : requestingGiftId === p.productId
+                                      ? '...'
+                                      : 'Request'}
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -1152,7 +1370,10 @@ export function KidsApp() {
                     <li key={ord.orderId} className="px-6 py-4 flex items-center justify-between gap-4">
                       <div>
                         <p className="text-sm font-semibold text-slate-900">{ord.productName}</p>
-                        <p className="text-xs text-slate-500 tabular-nums">{ord.priceCoins} coins</p>
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {ord.priceCoins} coins
+                          {ord.rewardType ? ` · ${REWARD_TYPE_LABELS[ord.rewardType]}` : ''}
+                        </p>
                       </div>
                       <span className="text-xs font-semibold text-slate-700">
                         {ord.status === 'REQUESTED_BY_CHILD'
@@ -1162,7 +1383,9 @@ export function KidsApp() {
                             : ord.status === 'PARENT_REJECTED'
                               ? 'Not approved'
                               : ord.status === 'DISPATCHED'
-                                ? 'On the way'
+                                ? ord.rewardType === 'EXPERIENCE' || ord.rewardType === 'VOUCHER'
+                                  ? 'Pass issued'
+                                  : 'On the way'
                                 : ord.status === 'DELIVERED'
                                   ? 'Delivered'
                                   : ord.status === 'CANCELLED_REFUNDED'
@@ -1251,6 +1474,23 @@ export function KidsApp() {
             setSelectedAssignmentId(undefined);
           }}
           onSubmit={(note, photo) => handleSubmitProof(selectedMission, note, photo)}
+        />
+      )}
+
+      {/* Gift Profile Detail Modal */}
+      {selectedGift && (
+        <GiftDetailModal
+          product={selectedGift}
+          coinBalance={child.coinBalance}
+          wishlisted={wishlistIds.has(selectedGift.productId)}
+          requesting={requestingGiftId === selectedGift.productId}
+          accentBtnClass={accentBtn}
+          onClose={() => setSelectedGift(null)}
+          onToggleWishlist={(p) => void handleToggleWishlist(p)}
+          onRequestGift={async (p) => {
+            await handleRequestGift(p);
+            setSelectedGift(null);
+          }}
         />
       )}
 

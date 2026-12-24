@@ -1,18 +1,27 @@
 package com.gigglego.kids.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.gigglego.core.data.GiggleGoRepository
 import com.gigglego.core.model.AgeGroup
@@ -22,10 +31,17 @@ import com.gigglego.core.model.ChildProfile
 import com.gigglego.core.model.Mission
 import com.gigglego.core.model.NotificationItem
 import com.gigglego.core.model.Product
+import com.gigglego.core.model.RestrictionPolicy
+import com.gigglego.kids.screentime.BreakOverlayManager
+import com.gigglego.kids.screentime.DeviceOwnerController
+import com.gigglego.kids.screentime.InterruptionDecision
+import com.gigglego.kids.screentime.ScreenTimeMonitorService
+import com.gigglego.kids.screentime.UsageMonitorEngine
 import kotlinx.coroutines.launch
 
 /**
- * Strictly child-only UI root. Contains zero parent or admin navigation, routes, or screens.
+ * Strictly child-only UI root. Contains zero parent or admin login routes,
+ * billing screens, or parent management controls.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -34,10 +50,12 @@ fun KidsAppRoot(
     initialTab: String,
     onConsumeDeepLink: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var uid by remember { mutableStateOf(repo.currentUid) }
     var childLink by remember { mutableStateOf<ChildLink?>(null) }
     var profile by remember { mutableStateOf<ChildProfile?>(null) }
+    var policy by remember { mutableStateOf<RestrictionPolicy?>(null) }
     var missions by remember { mutableStateOf<List<Mission>>(emptyList()) }
     var assignedTasks by remember { mutableStateOf<List<AssignedTask>>(emptyList()) }
     var products by remember { mutableStateOf<List<Product>>(emptyList()) }
@@ -46,10 +64,28 @@ fun KidsAppRoot(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var activeTab by remember { mutableStateOf(initialTab) }
 
+    var hasUsageAccess by remember { mutableStateOf(UsageMonitorEngine.hasUsageAccess(context)) }
+    var hasOverlay by remember { mutableStateOf(UsageMonitorEngine.hasOverlayPermission(context)) }
+    var isDeviceOwner by remember { mutableStateOf(DeviceOwnerController.isDeviceOwner(context)) }
+
     LaunchedEffect(initialTab) {
         if (initialTab != "home") {
             activeTab = initialTab
             onConsumeDeepLink()
+        }
+    }
+
+    fun refreshPermissionsAndReport(link: ChildLink?) {
+        hasUsageAccess = UsageMonitorEngine.hasUsageAccess(context)
+        hasOverlay = UsageMonitorEngine.hasOverlayPermission(context)
+        isDeviceOwner = DeviceOwnerController.isDeviceOwner(context)
+        if (link != null) {
+            scope.launch {
+                repo.reportDevicePermissionState(link.parentId, link.childId, hasUsageAccess, hasOverlay, isDeviceOwner)
+            }
+            if (hasUsageAccess) {
+                runCatching { ScreenTimeMonitorService.start(context) }
+            }
         }
     }
 
@@ -64,12 +100,15 @@ fun KidsAppRoot(
                 if (link != null) {
                     val p = repo.getChildProfile(link.parentId, link.childId)
                     profile = p
+                    policy = repo.getPolicy(link.parentId, link.childId)
                     val ag = p?.resolvedAgeGroup?.name
                     missions = repo.listActiveMissions().filter { ag == null || it.ageGroups.contains(ag) }
-                    assignedTasks = repo.listAssignedTasks(link.parentId, link.childId).filter { it.status == "ASSIGNED" || it.status == "SUBMITTED" }
+                    assignedTasks = repo.listAssignedTasks(link.parentId, link.childId)
+                        .filter { it.status == "ASSIGNED" || it.status == "SUBMITTED" }
                     products = repo.listActiveProducts().filter { ag == null || it.ageSuitability.contains(ag) }
                     notifications = repo.listChildNotifications(link.parentId, link.childId)
                     repo.registerCurrentFcmToken()
+                    refreshPermissionsAndReport(link)
                 }
             }.onFailure { errorMsg = it.message ?: "Unable to connect. Please try again." }
             loading = false
@@ -82,9 +121,7 @@ fun KidsAppRoot(
 
     if (uid == null) {
         KidsSignInScreen(
-            onSignedIn = {
-                uid = repo.currentUid
-            },
+            onSignedIn = { uid = repo.currentUid },
             repo = repo,
         )
         return
@@ -97,6 +134,7 @@ fun KidsAppRoot(
             onPaired = { loadAll() },
             onSignOut = {
                 scope.launch {
+                    ScreenTimeMonitorService.stop(context)
                     repo.signOutAndDeactivateToken()
                     uid = null
                 }
@@ -120,12 +158,11 @@ fun KidsAppRoot(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { activeTab = "safety" }) {
+                        Icon(Icons.Default.Shield, contentDescription = "Screen-time setup")
+                    }
                     IconButton(onClick = { activeTab = "notifications" }) {
-                        BadgedBox(
-                            badge = {
-                                if (unreadCount > 0) Badge { Text("$unreadCount") }
-                            },
-                        ) {
+                        BadgedBox(badge = { if (unreadCount > 0) Badge { Text("$unreadCount") } }) {
                             Icon(Icons.Default.Notifications, contentDescription = "Notifications")
                         }
                     }
@@ -153,10 +190,13 @@ fun KidsAppRoot(
                     label = { Text("Gifts") },
                 )
                 NavigationBarItem(
-                    selected = activeTab == "notifications",
-                    onClick = { activeTab = "notifications" },
-                    icon = { Icon(Icons.Default.Notifications, contentDescription = null) },
-                    label = { Text("Alerts") },
+                    selected = activeTab == "safety",
+                    onClick = {
+                        refreshPermissionsAndReport(childLink)
+                        activeTab = "safety"
+                    },
+                    icon = { Icon(Icons.Default.Shield, contentDescription = null) },
+                    label = { Text("Balance") },
                 )
             }
         },
@@ -186,9 +226,13 @@ fun KidsAppRoot(
             }
 
             if (profile?.paused == true) {
-                Card {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))) {
                     Text(
-                        "Screen break active. Enjoy a real-world adventure and check back later!",
+                        when (ageGroup) {
+                            AgeGroup.LITTLE_EXPLORERS -> "Hello, little explorer! It's outdoor play time right now!"
+                            AgeGroup.CHALLENGE_MASTERS -> "Screen break is active. Take a quick offline reset."
+                            AgeGroup.ADVENTURE_SEEKERS -> "Adventure break active! Complete a real-world quest while your phone rests."
+                        },
                         modifier = Modifier.padding(14.dp),
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -217,7 +261,10 @@ fun KidsAppRoot(
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(task.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text("${task.category} · +${task.rewardCoins} coins${if (task.dueDate.isNotBlank()) " · Due ${task.dueDate}" else ""}", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        "${task.category} · +${task.rewardCoins} coins${if (task.dueDate.isNotBlank()) " · Due ${task.dueDate}" else ""}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
                                     if (task.parentNote.isNotBlank()) Text(task.parentNote, style = MaterialTheme.typography.bodySmall)
                                     Spacer(Modifier.height(8.dp))
                                     Button(
@@ -294,6 +341,92 @@ fun KidsAppRoot(
                     }
                 }
 
+                "safety" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item {
+                        Text("Screen-time balance setup", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            "GiggleGo monitors only selected app durations with parental consent. It never reads chats, videos, Reels, or game screens, and emergency calls always stay accessible.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    item {
+                        PermissionCard(
+                            title = "1. Usage Access",
+                            status = if (hasUsageAccess) "Active" else "Not granted",
+                            description = "Needed to measure daily & continuous minutes inside parent-selected recreational apps.",
+                            actionLabel = if (hasUsageAccess) "Open Settings" else "Grant Usage Access",
+                            onClick = {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            },
+                        )
+                    }
+                    item {
+                        PermissionCard(
+                            title = "2. Overlay Break Screen",
+                            status = if (hasOverlay) "Active" else "Fallback notifications only",
+                            description = "Allows GiggleGo to display the friendly animated break reminder over recreational apps when limits are reached.",
+                            actionLabel = if (hasOverlay) "Manage Overlay" else "Grant Overlay",
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            },
+                        )
+                    }
+                    item {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("3. Android Enterprise Device Owner", fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (isDeviceOwner) {
+                                        "Enrolled — DevicePolicyManager can suspend selected apps when limits are reached."
+                                    } else {
+                                        "Not enrolled — standard Android install uses reminders & optional overlay only (stronger app suspension requires factory-reset enrollment)."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                policy?.let {
+                                    Text(
+                                        "Daily limit: ${it.dailyScreenLimitMins}m · Continuous: ${it.continuousUsageLimitMins}m · Cooldown: ${it.cooldownMins}m",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { refreshPermissionsAndReport(childLink) },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Re-check status") }
+                            OutlinedButton(
+                                onClick = {
+                                    val demoDecision = InterruptionDecision(
+                                        packageName = "com.google.android.youtube",
+                                        appLabel = "YouTube",
+                                        reason = "CONTINUOUS_LIMIT",
+                                        minutesUsed = 25,
+                                        cooldownUntilMs = System.currentTimeMillis() + 60_000L,
+                                    )
+                                    BreakOverlayManager.showInterruption(
+                                        context = context,
+                                        ageGroup = ageGroup,
+                                        decision = demoDecision,
+                                        breakIntervalMins = policy?.breakIntervalMins ?: 15,
+                                        overlayAllowedByPolicy = true,
+                                    ) { /* preview only */ }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Preview break") }
+                        }
+                    }
+                }
+
                 "notifications" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(notifications) { n ->
                         Card(modifier = Modifier.fillMaxWidth()) {
@@ -329,6 +462,26 @@ fun KidsAppRoot(
 }
 
 @Composable
+private fun PermissionCard(
+    title: String,
+    status: String,
+    description: String,
+    actionLabel: String,
+    onClick: () -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(title, fontWeight = FontWeight.Bold)
+                Text(status, style = MaterialTheme.typography.labelMedium, color = Color(0xFF0F766E))
+            }
+            Text(description, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = onClick) { Text(actionLabel) }
+        }
+    }
+}
+
+@Composable
 private fun KidsSignInScreen(repo: GiggleGoRepository, onSignedIn: () -> Unit) {
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
@@ -337,20 +490,52 @@ private fun KidsSignInScreen(repo: GiggleGoRepository, onSignedIn: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFFF0FDFA))
+            .padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("GiggleGo Kids", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("Less scrolling. More doing.", style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(20.dp))
-        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Child account email") }, modifier = Modifier.fillMaxWidth())
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF0F766E),
+            modifier = Modifier.size(64.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Explore, contentDescription = null, tint = Color.White, modifier = Modifier.size(34.dp))
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text("GiggleGo Kids", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+        Text("Less scrolling. More doing.", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF475569))
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Child-only sign-in · No parent or admin controls on this app",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color(0xFF0F766E),
+        )
+        Spacer(Modifier.height(22.dp))
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("Child account email") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Password") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Password") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
         Spacer(Modifier.height(16.dp))
         Button(
-            enabled = !busy,
+            enabled = !busy && email.isNotBlank() && password.isNotBlank(),
             onClick = {
                 scope.launch {
                     busy = true
@@ -362,7 +547,7 @@ private fun KidsSignInScreen(repo: GiggleGoRepository, onSignedIn: () -> Unit) {
                 }
             },
             modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (busy) "Signing in..." else "Start Adventure") }
+        ) { Text(if (busy) "Starting..." else "Start Adventure") }
     }
 }
 
@@ -384,12 +569,13 @@ private fun KidsPairingScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("Enter your pairing code", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Ask your parent for the 6-character code.", style = MaterialTheme.typography.bodySmall)
+        Text("Ask your parent for the 6-character code from GiggleGo Parent.", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(16.dp))
         OutlinedTextField(
             value = code,
             onValueChange = { code = it.uppercase().take(6) },
             label = { Text("6-character code") },
+            singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }

@@ -80,6 +80,8 @@
         "deviceName": { "type": "string", "maxLength": 80 },
         "managementMode": { "type": "string", "enum": ["UNMANAGED_MONITORING", "MANAGED_DEVICE_OWNER"] },
         "usageAccessGranted": { "type": "boolean" },
+        "overlayPermissionGranted": { "type": "boolean" },
+        "deviceOwnerEnrolled": { "type": "boolean" },
         "consentGranted": { "type": "boolean" },
         "coinBalance": { "type": "integer" },
         "pendingCoins": { "type": "integer" },
@@ -102,7 +104,7 @@
     },
     "RestrictionPolicy": {
       "title": "Restriction Policy",
-      "description": "Parent-authored screen-time and app restriction policy synced to child device.",
+      "description": "Parent-authored screen-time, active interruption, and Device Owner app suspension policy synced to child device.",
       "type": "object",
       "properties": {
         "dailyScreenLimitMins": { "type": "integer" },
@@ -115,6 +117,14 @@
         "restrictedApps": { "type": "array" },
         "emergencyExceptionActive": { "type": "boolean" },
         "paused": { "type": "boolean" },
+        "continuousUsageLimitMins": { "type": "integer" },
+        "breakIntervalMins": { "type": "integer" },
+        "cooldownMins": { "type": "integer" },
+        "permittedStart": { "type": "string", "maxLength": 5 },
+        "permittedEnd": { "type": "string", "maxLength": 5 },
+        "overlayInterruptionEnabled": { "type": "boolean" },
+        "monitoredPackages": { "type": "array" },
+        "deviceOwnerSuspendEnabled": { "type": "boolean" },
         "policyVersion": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -123,6 +133,28 @@
         "studyScheduleEnabled", "studyStart", "studyEnd",
         "allowedApps", "restrictedApps", "emergencyExceptionActive",
         "paused", "policyVersion", "updatedAt"
+      ]
+    },
+    "InterruptionEvent": {
+      "title": "Screen-Time Interruption Event",
+      "description": "Logged active screen-time break interruption showing app package, trigger reason, enforcement mode, and child action.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "packageName": { "type": "string", "maxLength": 120 },
+        "appLabel": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "enum": ["DAILY_LIMIT", "CONTINUOUS_LIMIT", "OUTSIDE_PERMITTED_HOURS", "BEDTIME", "STUDY_TIME", "MANUAL_PAUSE"] },
+        "mode": { "type": "string", "enum": ["OVERLAY", "DEVICE_OWNER_SUSPEND", "NOTIFICATION_FALLBACK"] },
+        "actionTaken": { "type": "string", "enum": ["PENDING", "START_MISSION", "TAKE_BREAK", "PLAY_OUTSIDE", "ASK_PARENT", "DISMISSED", "SUSPENDED"] },
+        "minutesUsed": { "type": "integer" },
+        "cooldownUntilMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "eventId", "parentId", "childId", "packageName", "appLabel",
+        "reason", "mode", "actionTaken", "minutesUsed", "cooldownUntilMs", "createdAt"
       ]
     },
     "UsageLog": {
@@ -247,9 +279,70 @@
         "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "CANCELLED"] },
         "billingProviderStatus": { "type": "string", "maxLength": 60 },
         "nextRenewalDate": { "type": "string", "maxLength": 20 },
+        "maxChildren": { "type": "integer" },
+        "monthlyEarningLimit": { "type": "integer" },
+        "monthlyRedemptionLimit": { "type": "integer" },
+        "allowanceUsed": { "type": "integer" },
+        "allowanceRemaining": { "type": "integer" },
+        "cycleStartDate": { "type": "string", "maxLength": 20 },
+        "cycleEndDate": { "type": "string", "maxLength": 20 },
+        "reportingLevel": { "type": "string", "enum": ["BASIC", "ADVANCED", "COMPREHENSIVE"] },
+        "premiumMissionsEnabled": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["parentId", "planId", "planName", "monthlyPriceUsd", "monthlyCoinAllowance", "status", "billingProviderStatus", "nextRenewalDate", "updatedAt"]
+    },
+    "SubscriptionPlanConfig": {
+      "title": "Subscription Plan Configuration",
+      "description": "Admin-configurable subscription plan pricing, child limits, reward allowances, and coin caps.",
+      "type": "object",
+      "properties": {
+        "planId": { "type": "string", "enum": ["EXPLORER_FREE", "FAMILY_PLUS", "FAMILY_PRO"] },
+        "name": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 300 },
+        "monthlyPriceUsd": { "type": "number" },
+        "maxChildren": { "type": "integer" },
+        "monthlyCoinAllowance": { "type": "integer" },
+        "monthlyEarningLimit": { "type": "integer" },
+        "monthlyRedemptionLimit": { "type": "integer" },
+        "reportingLevel": { "type": "string", "enum": ["BASIC", "ADVANCED", "COMPREHENSIVE"] },
+        "premiumMissionsEnabled": { "type": "boolean" },
+        "perks": { "type": "array" },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["planId", "name", "description", "monthlyPriceUsd", "maxChildren", "monthlyCoinAllowance", "monthlyEarningLimit", "monthlyRedemptionLimit", "reportingLevel", "premiumMissionsEnabled", "perks", "active", "sortOrder", "updatedAt"]
+    },
+    "CreditTransaction": {
+      "title": "Subscription Credit Transaction",
+      "description": "Immutable parent/admin-only ledger of subscription reward allowance grants, renewals, and plan changes.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "planId": { "type": "string", "enum": ["EXPLORER_FREE", "FAMILY_PLUS", "FAMILY_PRO"] },
+        "type": { "type": "string", "enum": ["CYCLE_GRANT", "PLAN_CHANGE", "CHILD_ALLOCATION", "ADJUSTMENT"] },
+        "amount": { "type": "integer" },
+        "remainingAfter": { "type": "integer" },
+        "childId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "parentId", "planId", "type", "amount", "remainingAfter", "childId", "note", "createdBy", "createdAt"]
+    },
+    "WishlistItem": {
+      "title": "Child Gift Wishlist Item",
+      "description": "Saved favorite reward linked to a child profile.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "parentId", "childId", "createdAt"]
     },
     "ParentNotification": {
       "title": "Parent Notification",
@@ -305,7 +398,14 @@
         "stockQuantity": { "type": "integer" },
         "reservedQuantity": { "type": "integer" },
         "imageUrl": { "type": "string", "maxLength": 260 },
+        "imageUrls": { "type": "array" },
         "artworkKey": { "type": "string", "maxLength": 40 },
+        "rewardType": { "type": "string", "enum": ["PHYSICAL", "EXPERIENCE", "VOUCHER"] },
+        "fulfillmentDetails": { "type": "string", "maxLength": 400 },
+        "redemptionConditions": { "type": "string", "maxLength": 400 },
+        "expiryDate": { "type": "string", "maxLength": 20 },
+        "voucherProvider": { "type": "string", "maxLength": 80 },
+        "featured": { "type": "boolean" },
         "active": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -336,6 +436,10 @@
         "parentNote": { "type": "string", "maxLength": 240 },
         "courierName": { "type": "string", "maxLength": 80 },
         "trackingNumber": { "type": "string", "maxLength": 80 },
+        "rewardType": { "type": "string", "enum": ["PHYSICAL", "EXPERIENCE", "VOUCHER"] },
+        "bookingRef": { "type": "string", "maxLength": 80 },
+        "voucherCode": { "type": "string", "maxLength": 120 },
+        "billingSource": { "type": "string", "enum": ["EARNED_COINS", "SUBSCRIPTION_ALLOWANCE"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -461,13 +565,17 @@
     "/families/{parentId}/children/{childId}": { "schema": { "$ref": "#/entities/ChildProfile" }, "description": "Child profiles scoped to parent" },
     "/families/{parentId}/children/{childId}/policies/current": { "schema": { "$ref": "#/entities/RestrictionPolicy" }, "description": "Screen-time & app restriction policy" },
     "/families/{parentId}/children/{childId}/usageLogs/{dateKey}": { "schema": { "$ref": "#/entities/UsageLog" }, "description": "Daily usage telemetry" },
+    "/families/{parentId}/children/{childId}/interruptionEvents/{eventId}": { "schema": { "$ref": "#/entities/InterruptionEvent" }, "description": "Active screen-time interruption history" },
     "/families/{parentId}/children/{childId}/submissions/{submissionId}": { "schema": { "$ref": "#/entities/TaskSubmission" }, "description": "Mission proof submissions" },
     "/families/{parentId}/children/{childId}/assignedTasks/{assignmentId}": { "schema": { "$ref": "#/entities/AssignedTask" }, "description": "Parent-allotted tasks for a specific child" },
     "/families/{parentId}/children/{childId}/proofs/{submissionId}": { "schema": { "$ref": "#/entities/ProofPhoto" }, "description": "Private proof image evidence" },
     "/families/{parentId}/children/{childId}/walletLedger/{entryId}": { "schema": { "$ref": "#/entities/WalletLedgerEntry" }, "description": "Immutable GiggleCoins transaction ledger" },
+    "/families/{parentId}/children/{childId}/wishlist/{productId}": { "schema": { "$ref": "#/entities/WishlistItem" }, "description": "Saved favorite gifts per child profile" },
     "/families/{parentId}/children/{childId}/notifications/{notificationId}": { "schema": { "$ref": "#/entities/ChildNotification" }, "description": "Age-adaptive child notifications" },
     "/families/{parentId}/subscriptions/current": { "schema": { "$ref": "#/entities/Subscription" }, "description": "Parent subscription record" },
+    "/families/{parentId}/creditTransactions/{txId}": { "schema": { "$ref": "#/entities/CreditTransaction" }, "description": "Parent/Admin-only immutable subscription credit ledger" },
     "/families/{parentId}/notifications/{notificationId}": { "schema": { "$ref": "#/entities/ParentNotification" }, "description": "Parent-scoped alerts" },
+    "/subscriptionPlans/{planId}": { "schema": { "$ref": "#/entities/SubscriptionPlanConfig" }, "description": "Admin-configurable subscription plan limits and allowances" },
     "/missions/{missionId}": { "schema": { "$ref": "#/entities/Mission" }, "description": "Global offline mission catalog" },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Global gift marketplace products" },
     "/orders/{orderId}": { "schema": { "$ref": "#/entities/GiftOrder" }, "description": "Gift redemption requests and orders" },

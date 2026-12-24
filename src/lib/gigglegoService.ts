@@ -1,5 +1,6 @@
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   getDoc,
@@ -28,30 +29,36 @@ import {
   ChildLink,
   ChildNotification,
   ChildProfile,
+  CreditTransaction,
   DeviceToken,
   getAgeGroupFromAge,
   GiftOrder,
+  InterruptionEvent,
   ManagementMode,
   Mission,
   NotificationPreferences,
   OrderStatus,
   PairingCode,
   ParentNotification,
+  PlanId,
   Product,
   ProofPhoto,
   RestrictionPolicy,
+  RewardType,
   SUBSCRIPTION_PLANS,
   Subscription,
+  SubscriptionPlanConfig,
   SupportTicket,
   TaskSubmission,
   UsageLog,
   UserAccount,
   UserRole,
   WalletLedgerEntry,
+  WishlistItem,
 } from '../types/gigglego';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { buildAgeAdaptiveChildNotification, DEFAULT_NOTIFICATION_PREFS } from './notifications';
-import { INITIAL_MISSIONS, INITIAL_PRODUCTS } from './seedData';
+import { DEFAULT_SUBSCRIPTION_PLANS, INITIAL_MISSIONS, INITIAL_PRODUCTS } from './seedData';
 
 function todayDateKey(): string {
   const now = new Date();
@@ -179,6 +186,22 @@ export async function createChildProfile(
     consentGranted: boolean;
   },
 ): Promise<ChildProfile> {
+  // Enforce maxChildren from active subscription plan
+  const [existingKids, currentSub, plans] = await Promise.all([
+    listChildren(parentId),
+    getSubscription(parentId),
+    listSubscriptionPlans(),
+  ]);
+  const activePlan =
+    plans.find((p) => p.planId === (currentSub?.planId ?? 'EXPLORER_FREE')) ??
+    DEFAULT_SUBSCRIPTION_PLANS[0];
+  const allowedChildren = currentSub?.maxChildren ?? activePlan.maxChildren;
+  if (existingKids.length >= allowedChildren) {
+    throw new Error(
+      `Your ${currentSub?.planName ?? activePlan.planName} plan supports up to ${allowedChildren} child profile${allowedChildren === 1 ? '' : 's'}. Upgrade your subscription to add more.`,
+    );
+  }
+
   const childId = makeShortId('kid');
   const ageGroup = getAgeGroupFromAge(input.age);
   const childPath = `families/${parentId}/children/${childId}`;
@@ -396,6 +419,39 @@ export async function recordUsageLog(
   }
 }
 
+export async function listInterruptionEvents(
+  parentId: string,
+  childId: string,
+): Promise<InterruptionEvent[]> {
+  const path = `families/${parentId}/children/${childId}/interruptionEvents`;
+  try {
+    const snap = await getDocs(query(collection(db, path), orderBy('createdAt', 'desc'), limit(40)));
+    return snap.docs.map((d) => d.data() as InterruptionEvent);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function recordInterruptionEvent(
+  parentId: string,
+  childId: string,
+  event: Omit<InterruptionEvent, 'eventId' | 'parentId' | 'childId' | 'createdAt'>,
+): Promise<void> {
+  const eventId = `int_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `families/${parentId}/children/${childId}/interruptionEvents/${eventId}`;
+  try {
+    await setDoc(doc(db, path), {
+      ...event,
+      eventId,
+      parentId,
+      childId,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
 export async function listSubmissions(parentId: string, childId: string): Promise<TaskSubmission[]> {
   const path = `families/${parentId}/children/${childId}/submissions`;
   try {
@@ -438,6 +494,23 @@ export async function reviewSubmissionAtomic(
   const ledgerRef = doc(db, `families/${parentId}/children/${childId}/walletLedger/led_${submissionId}`);
 
   try {
+    if (decision === 'APPROVED') {
+      const [subSnapPre, subPlan, ledPre] = await Promise.all([
+        getDoc(subRef),
+        getSubscription(parentId),
+        listWalletLedger(parentId, childId).catch(() => []),
+      ]);
+      if (subSnapPre.exists() && subPlan?.monthlyEarningLimit) {
+        const subData = subSnapPre.data() as TaskSubmission;
+        const { earnedThisCycle } = computeMonthlyCoinUsage(ledPre, subPlan.cycleStartDate);
+        if (earnedThisCycle + subData.rewardCoins > subPlan.monthlyEarningLimit) {
+          throw new Error(
+            `Approving +${subData.rewardCoins} coins would exceed your ${subPlan.planName} monthly earning limit (${earnedThisCycle}/${subPlan.monthlyEarningLimit}). Upgrade your plan or wait for the next billing cycle.`,
+          );
+        }
+      }
+    }
+
     let approvedMeta: { ageGroup: AgeGroup; missionTitle: string; rewardCoins: number } | null = null;
     await runTransaction(db, async (tx) => {
       const subSnap = await tx.get(subRef);
@@ -610,31 +683,340 @@ export async function getSubscription(parentId: string): Promise<Subscription | 
   }
 }
 
+export async function listSubscriptionPlans(): Promise<SubscriptionPlanConfig[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'subscriptionPlans'), limit(10)));
+    if (snap.empty) {
+      return DEFAULT_SUBSCRIPTION_PLANS as SubscriptionPlanConfig[];
+    }
+    const order: Record<PlanId, number> = {
+      EXPLORER_FREE: 0,
+      FAMILY_PLUS: 1,
+      FAMILY_PRO: 2,
+    };
+    return snap.docs
+      .map((d) => d.data() as SubscriptionPlanConfig)
+      .sort((a, b) => (order[a.planId] ?? 9) - (order[b.planId] ?? 9));
+  } catch {
+    return DEFAULT_SUBSCRIPTION_PLANS as SubscriptionPlanConfig[];
+  }
+}
+
+export async function upsertSubscriptionPlanAsAdmin(
+  plan: Omit<SubscriptionPlanConfig, 'updatedAt'>,
+): Promise<void> {
+  const path = `subscriptionPlans/${plan.planId}`;
+  try {
+    await setDoc(doc(db, path), {
+      ...plan,
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog(
+      'ADMIN',
+      'SUBSCRIPTION_PLAN_UPDATED',
+      path,
+      `Updated ${plan.planName}: $${plan.monthlyPriceUsd}/mo, allowance ${plan.monthlyCoinAllowance}, max ${plan.maxChildren} kids`,
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+function getCycleDates(): { start: string; end: string } {
+  const now = new Date();
+  const end = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  return {
+    start: now.toISOString().slice(0, 10),
+    end: end.toISOString().slice(0, 10),
+  };
+}
+
 export async function updateSubscriptionPlan(
   parentId: string,
   planId: Subscription['planId'],
 ): Promise<Subscription> {
-  const plan = SUBSCRIPTION_PLANS.find((p) => p.planId === planId);
+  const plans = await listSubscriptionPlans();
+  const plan =
+    plans.find((p) => p.planId === planId) ??
+    SUBSCRIPTION_PLANS.find((p) => p.planId === planId);
   if (!plan) throw new Error('Invalid subscription plan.');
-  const path = `families/${parentId}/subscriptions/current`;
-  const renewal = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  const subPath = `families/${parentId}/subscriptions/current`;
+  const txId = makeShortId('crtx');
+  const txPath = `families/${parentId}/creditTransactions/${txId}`;
+  const { start, end } = getCycleDates();
+
   const data = {
     parentId,
     planId: plan.planId,
     planName: plan.planName,
     monthlyPriceUsd: plan.monthlyPriceUsd,
     monthlyCoinAllowance: plan.monthlyCoinAllowance,
+    maxChildren: plan.maxChildren,
+    monthlyEarningLimit: plan.monthlyEarningLimit,
+    monthlyRedemptionLimit: plan.monthlyRedemptionLimit,
+    allowanceUsed: 0,
+    allowanceRemaining: plan.monthlyCoinAllowance,
+    cycleStartDate: start,
+    cycleEndDate: end,
+    reportingLevel: plan.reportingLevel,
+    premiumMissionsEnabled: plan.premiumMissionsEnabled,
     status: 'ACTIVE' as const,
-    billingProviderStatus: 'External payment gateway not configured',
-    nextRenewalDate: renewal,
+    billingProviderStatus:
+      plan.monthlyPriceUsd === 0
+        ? 'No payment required (Free tier)'
+        : 'Live billing unconfigured — Stripe/Play Billing keys needed',
+    nextRenewalDate: end,
     updatedAt: serverTimestamp(),
   };
+
   try {
-    await setDoc(doc(db, path), data);
-    await writeAuditLog('PARENT', 'SUBSCRIPTION_CHANGED', path, `Selected plan ${plan.planName}`);
+    const batch = writeBatch(db);
+    batch.set(doc(db, subPath), data);
+    batch.set(doc(db, txPath), {
+      txId,
+      parentId,
+      type: 'PLAN_CHANGE',
+      amount: plan.monthlyCoinAllowance,
+      balanceAfter: plan.monthlyCoinAllowance,
+      planId: plan.planId,
+      referenceId: subPath,
+      note: `Switched to ${plan.planName} · allowance set to ${plan.monthlyCoinAllowance} credits (${start}–${end})`.slice(0, 240),
+      createdBy: auth.currentUser?.uid || parentId,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    await writeAuditLog('PARENT', 'SUBSCRIPTION_CHANGED', subPath, `Selected plan ${plan.planName}`);
     return data as unknown as Subscription;
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
+    handleFirestoreError(err, OperationType.WRITE, subPath);
+  }
+}
+
+export async function renewSubscriptionAllowance(parentId: string): Promise<Subscription> {
+  const subRef = doc(db, `families/${parentId}/subscriptions/current`);
+  const txId = makeShortId('crtx');
+  const txRef = doc(db, `families/${parentId}/creditTransactions/${txId}`);
+  const { start, end } = getCycleDates();
+
+  try {
+    let result: Subscription | null = null;
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(subRef);
+      if (!snap.exists()) throw new Error('No active subscription found.');
+      const current = snap.data() as Subscription;
+      const allowance = current.monthlyCoinAllowance ?? 0;
+
+      const updatedFields = {
+        allowanceUsed: 0,
+        allowanceRemaining: allowance,
+        cycleStartDate: start,
+        cycleEndDate: end,
+        nextRenewalDate: end,
+        status: 'ACTIVE' as const,
+        updatedAt: serverTimestamp(),
+      };
+      tx.update(subRef, updatedFields);
+      tx.set(txRef, {
+        txId,
+        parentId,
+        type: 'ALLOWANCE_RESET',
+        amount: allowance,
+        balanceAfter: allowance,
+        planId: current.planId,
+        referenceId: txId,
+        note: `Monthly allowance cycle renewed (${start}–${end})`.slice(0, 240),
+        createdBy: auth.currentUser?.uid || parentId,
+        createdAt: serverTimestamp(),
+      });
+      result = {
+        ...current,
+        ...updatedFields,
+      } as unknown as Subscription;
+    });
+    await writeAuditLog('PARENT', 'ALLOWANCE_RENEWED', subRef.path, `Renewed subscription credit cycle`);
+    return result!;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, subRef.path);
+  }
+}
+
+export async function grantAllowanceCreditToChild(
+  parentId: string,
+  childId: string,
+  amount: number,
+  note: string,
+): Promise<void> {
+  const cleanAmount = Math.round(amount);
+  if (cleanAmount < 5 || cleanAmount > 500) {
+    throw new Error('Grant amount must be between 5 and 500 credits.');
+  }
+  const subRef = doc(db, `families/${parentId}/subscriptions/current`);
+  const childRef = doc(db, `families/${parentId}/children/${childId}`);
+  const txId = makeShortId('crtx');
+  const crTxRef = doc(db, `families/${parentId}/creditTransactions/${txId}`);
+  const ledgerId = makeShortId('allow');
+  const ledgerRef = doc(db, `families/${parentId}/children/${childId}/walletLedger/${ledgerId}`);
+
+  try {
+    let notifyAgeGroup: AgeGroup | null = null;
+    await runTransaction(db, async (tx) => {
+      const [subSnap, childSnap] = await Promise.all([tx.get(subRef), tx.get(childRef)]);
+      if (!subSnap.exists()) {
+        throw new Error('Select a subscription plan with a monthly reward allowance first.');
+      }
+      if (!childSnap.exists()) {
+        throw new Error('Child profile not found.');
+      }
+      const sub = subSnap.data() as Subscription;
+      const child = childSnap.data() as ChildProfile;
+      const remaining = sub.allowanceRemaining ?? sub.monthlyCoinAllowance ?? 0;
+      const used = sub.allowanceUsed ?? 0;
+
+      if (remaining < cleanAmount) {
+        throw new Error(
+          `Insufficient subscription allowance (${remaining} remaining, ${cleanAmount} requested). Renew cycle or upgrade plan.`,
+        );
+      }
+
+      const nextRemaining = remaining - cleanAmount;
+      const nextUsed = used + cleanAmount;
+      const nextChildBalance = child.coinBalance + cleanAmount;
+      notifyAgeGroup = child.ageGroup;
+
+      tx.update(subRef, {
+        allowanceRemaining: nextRemaining,
+        allowanceUsed: nextUsed,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(crTxRef, {
+        txId,
+        parentId,
+        type: 'ALLOWANCE_GRANTED',
+        amount: -cleanAmount,
+        balanceAfter: nextRemaining,
+        planId: sub.planId,
+        referenceId: childId,
+        note: `Granted ${cleanAmount} credits to ${child.name}${note.trim() ? `: ${note.trim()}` : ''}`.slice(0, 240),
+        createdBy: auth.currentUser?.uid || parentId,
+        createdAt: serverTimestamp(),
+      });
+      tx.update(childRef, {
+        coinBalance: nextChildBalance,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(ledgerRef, {
+        entryId: ledgerId,
+        parentId,
+        childId,
+        type: 'SUBSCRIPTION_ALLOWANCE',
+        amount: cleanAmount,
+        balanceAfter: nextChildBalance,
+        referenceId: txId,
+        note: (note.trim() || `Family plan allowance credit`).slice(0, 200),
+        createdBy: auth.currentUser?.uid || parentId,
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    if (notifyAgeGroup) {
+      await emitChildNotification(
+        parentId,
+        childId,
+        notifyAgeGroup,
+        { type: 'BONUS', coins: cleanAmount, note: note.trim() || 'Family reward allowance' },
+        `allow_${ledgerId}`,
+      );
+    }
+    await writeAuditLog('PARENT', 'ALLOWANCE_GRANTED', crTxRef.path, `Granted ${cleanAmount} allowance credits to child ${childId}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, crTxRef.path);
+  }
+}
+
+export async function listCreditTransactions(parentId: string): Promise<CreditTransaction[]> {
+  const path = `families/${parentId}/creditTransactions`;
+  try {
+    const snap = await getDocs(query(collection(db, path), orderBy('createdAt', 'desc'), limit(40)));
+    return snap.docs.map((d) => d.data() as CreditTransaction);
+  } catch {
+    return [];
+  }
+}
+
+export async function listAllCreditTransactionsAsAdmin(): Promise<CreditTransaction[]> {
+  try {
+    const snap = await getDocs(query(collectionGroup(db, 'creditTransactions'), limit(80)));
+    return snap.docs
+      .map((d) => d.data() as CreditTransaction)
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch {
+    return [];
+  }
+}
+
+export function computeMonthlyCoinUsage(
+  ledger: WalletLedgerEntry[],
+  cycleStartDate?: string,
+): { earnedThisCycle: number; redeemedThisCycle: number; allowanceThisCycle: number } {
+  const cutoffMs = cycleStartDate
+    ? new Date(`${cycleStartDate}T00:00:00Z`).getTime()
+    : Date.now() - 30 * 24 * 60 * 60 * 1000;
+
+  let earnedThisCycle = 0;
+  let redeemedThisCycle = 0;
+  let allowanceThisCycle = 0;
+
+  for (const entry of ledger) {
+    const ms = entry.createdAt?.toMillis?.() ?? Date.now();
+    if (ms < cutoffMs) continue;
+    if (entry.type === 'MISSION_REWARD' || entry.type === 'PARENT_BONUS') {
+      earnedThisCycle += Math.max(0, entry.amount);
+    } else if (entry.type === 'SUBSCRIPTION_ALLOWANCE') {
+      allowanceThisCycle += Math.max(0, entry.amount);
+    } else if (entry.type === 'REDEMPTION_DEBIT') {
+      redeemedThisCycle += Math.abs(entry.amount);
+    } else if (entry.type === 'REDEMPTION_REFUND') {
+      redeemedThisCycle = Math.max(0, redeemedThisCycle - Math.max(0, entry.amount));
+    }
+  }
+
+  return { earnedThisCycle, redeemedThisCycle, allowanceThisCycle };
+}
+
+// ---------------- CHILD WISHLIST ----------------
+
+export async function listWishlist(parentId: string, childId: string): Promise<WishlistItem[]> {
+  const path = `families/${parentId}/children/${childId}/wishlist`;
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    return snap.docs.map((d) => d.data() as WishlistItem);
+  } catch {
+    return [];
+  }
+}
+
+export async function toggleWishlistItem(
+  parentId: string,
+  childId: string,
+  productId: string,
+  shouldAdd: boolean,
+): Promise<void> {
+  const safeProd = productId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const path = `families/${parentId}/children/${childId}/wishlist/${safeProd}`;
+  try {
+    if (shouldAdd) {
+      await setDoc(doc(db, path), {
+        productId: safeProd,
+        parentId,
+        childId,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await deleteDoc(doc(db, path));
+    }
+  } catch (err) {
+    handleFirestoreError(err, shouldAdd ? OperationType.CREATE : OperationType.DELETE, path);
   }
 }
 
@@ -721,19 +1103,36 @@ export async function reviewGiftOrderAtomic(
 
       const productRef = doc(db, 'products', order.productId);
       const ledgerRef = doc(db, `families/${parentId}/children/${order.childId}/walletLedger/led_ord_${orderId}`);
+      const subRef = doc(db, `families/${parentId}/subscriptions/current`);
 
-      const [childSnap, productSnap] = await Promise.all([tx.get(childRef), tx.get(productRef)]);
+      const [childSnap, productSnap, ledgerSnap, subSnap] = await Promise.all([
+        tx.get(childRef),
+        tx.get(productRef),
+        tx.get(ledgerRef),
+        tx.get(subRef),
+      ]);
       if (!childSnap.exists()) throw new Error('Child profile not found.');
       if (!productSnap.exists()) throw new Error('Product no longer exists.');
+      if (ledgerSnap.exists()) throw new Error('This redemption has already been debited.');
 
       const child = childSnap.data() as ChildProfile;
       const product = productSnap.data() as Product;
+      const sub = subSnap.exists() ? (subSnap.data() as Subscription) : null;
 
       if (child.coinBalance < order.priceCoins) {
         throw new Error(`Not enough GiggleCoins (${child.coinBalance} available, ${order.priceCoins} required).`);
       }
       if (product.stockQuantity < 1) {
         throw new Error('This gift is currently out of stock.');
+      }
+      if (product.expiryDate && product.expiryDate < todayDateKey()) {
+        throw new Error('This reward voucher has expired and cannot be redeemed.');
+      }
+      // Enforce monthly redemption cap configured on parent's subscription plan
+      if (sub?.monthlyRedemptionLimit && order.priceCoins > sub.monthlyRedemptionLimit) {
+        throw new Error(
+          `This reward (${order.priceCoins} coins) exceeds your ${sub.planName} monthly redemption limit (${sub.monthlyRedemptionLimit} coins).`,
+        );
       }
 
       const nextBalance = child.coinBalance - order.priceCoins;
@@ -1033,8 +1432,12 @@ export async function requestGiftRedemption(input: {
   if (input.product.stockQuantity < 1) {
     throw new Error('This gift is currently out of stock.');
   }
+  if (input.product.expiryDate && input.product.expiryDate < todayDateKey()) {
+    throw new Error('This reward has expired.');
+  }
   const orderId = makeShortId('ord');
   const orderPath = `orders/${orderId}`;
+  const rewardType: RewardType = input.product.rewardType ?? 'PHYSICAL';
 
   try {
     const batch = writeBatch(db);
@@ -1051,6 +1454,10 @@ export async function requestGiftRedemption(input: {
       parentNote: '',
       courierName: '',
       trackingNumber: '',
+      rewardType,
+      bookingRef: '',
+      voucherCode: '',
+      billingSource: 'EARNED_COINS',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1099,11 +1506,16 @@ export async function listProducts(): Promise<Product[]> {
 
 // ---------------- ADMIN OPERATIONS ----------------
 
-export async function seedInitialCatalogAsAdmin(): Promise<{ missionsAdded: number; productsAdded: number }> {
+export async function seedInitialCatalogAsAdmin(): Promise<{
+  missionsAdded: number;
+  productsAdded: number;
+  plansAdded: number;
+}> {
   try {
     const batch = writeBatch(db);
     let missionsAdded = 0;
     let productsAdded = 0;
+    let plansAdded = 0;
 
     for (const m of INITIAL_MISSIONS) {
       const mRef = doc(db, 'missions', m.missionId);
@@ -1131,19 +1543,31 @@ export async function seedInitialCatalogAsAdmin(): Promise<{ missionsAdded: numb
       }
     }
 
-    if (missionsAdded > 0 || productsAdded > 0) {
+    for (const pl of DEFAULT_SUBSCRIPTION_PLANS) {
+      const plRef = doc(db, 'subscriptionPlans', pl.planId);
+      const snap = await getDoc(plRef);
+      if (!snap.exists()) {
+        batch.set(plRef, {
+          ...pl,
+          updatedAt: serverTimestamp(),
+        });
+        plansAdded += 1;
+      }
+    }
+
+    if (missionsAdded > 0 || productsAdded > 0 || plansAdded > 0) {
       await batch.commit();
       await writeAuditLog(
         'ADMIN',
         'CATALOG_SEEDED',
-        'missions,products',
-        `Seeded ${missionsAdded} missions and ${productsAdded} marketplace products`,
+        'missions,products,subscriptionPlans',
+        `Seeded ${missionsAdded} missions, ${productsAdded} marketplace products, ${plansAdded} plans`,
       );
     }
 
-    return { missionsAdded, productsAdded };
+    return { missionsAdded, productsAdded, plansAdded };
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'missions/products');
+    handleFirestoreError(err, OperationType.WRITE, 'missions/products/subscriptionPlans');
   }
 }
 
@@ -1203,6 +1627,16 @@ export async function upsertProductAsAdmin(
   }
 }
 
+export async function deleteProductAsAdmin(productId: string): Promise<void> {
+  const path = `products/${productId}`;
+  try {
+    await deleteDoc(doc(db, path));
+    await writeAuditLog('ADMIN', 'PRODUCT_DELETED', path, `Removed marketplace product ${productId}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export async function listAllOrdersAsAdmin(): Promise<GiftOrder[]> {
   try {
     const snap = await getDocs(query(collection(db, 'orders'), limit(100)));
@@ -1220,6 +1654,8 @@ export async function updateOrderFulfillmentAsAdmin(
   courierName: string,
   trackingNumber: string,
   note: string,
+  bookingRef = '',
+  voucherCode = '',
 ): Promise<void> {
   const ref = doc(db, 'orders', orderId);
   try {
@@ -1227,6 +1663,8 @@ export async function updateOrderFulfillmentAsAdmin(
       status,
       courierName: courierName.trim().slice(0, 80),
       trackingNumber: trackingNumber.trim().slice(0, 80),
+      bookingRef: bookingRef.trim().slice(0, 100),
+      voucherCode: voucherCode.trim().slice(0, 120),
       parentNote: note.trim().slice(0, 240),
       updatedAt: serverTimestamp(),
     });

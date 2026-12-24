@@ -110,7 +110,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'childId', 'parentId', 'name', 'age', 'ageGroup', 'avatarKey',
           'interests', 'pairedChildUid', 'deviceName', 'managementMode',
-          'usageAccessGranted', 'consentGranted', 'coinBalance', 'pendingCoins',
+          'usageAccessGranted', 'overlayPermissionGranted', 'deviceOwnerEnrolled',
+          'consentGranted', 'coinBalance', 'pendingCoins',
           'redeemedCoins', 'streakDays', 'xpPoints', 'dailyScreenLimitMins',
           'paused', 'pauseReason', 'createdAt', 'updatedAt'
         ]) &&
@@ -126,6 +127,8 @@ service cloud.firestore {
         data.deviceName is string && data.deviceName.size() <= 80 &&
         data.managementMode in ['UNMANAGED_MONITORING', 'MANAGED_DEVICE_OWNER'] &&
         data.usageAccessGranted is bool &&
+        (!('overlayPermissionGranted' in data) || data.overlayPermissionGranted is bool) &&
+        (!('deviceOwnerEnrolled' in data) || data.deviceOwnerEnrolled is bool) &&
         data.consentGranted is bool &&
         data.coinBalance is int && data.coinBalance >= 0 &&
         data.pendingCoins is int && data.pendingCoins >= 0 &&
@@ -150,7 +153,10 @@ service cloud.firestore {
           'dailyScreenLimitMins', 'bedtimeStart', 'bedtimeEnd',
           'studyScheduleEnabled', 'studyStart', 'studyEnd',
           'allowedApps', 'restrictedApps', 'emergencyExceptionActive',
-          'paused', 'policyVersion', 'updatedAt'
+          'paused', 'continuousUsageLimitMins', 'breakIntervalMins',
+          'cooldownMins', 'permittedStart', 'permittedEnd',
+          'overlayInterruptionEnabled', 'monitoredPackages',
+          'deviceOwnerSuspendEnabled', 'policyVersion', 'updatedAt'
         ]) &&
         data.dailyScreenLimitMins is int && data.dailyScreenLimitMins >= 15 && data.dailyScreenLimitMins <= 480 &&
         data.bedtimeStart is string && data.bedtimeStart.size() <= 5 &&
@@ -164,8 +170,38 @@ service cloud.firestore {
         (data.restrictedApps.size() == 0 || data.restrictedApps[0] is string) &&
         data.emergencyExceptionActive is bool &&
         data.paused is bool &&
+        (!('continuousUsageLimitMins' in data) || (data.continuousUsageLimitMins is int && data.continuousUsageLimitMins >= 5 && data.continuousUsageLimitMins <= 180)) &&
+        (!('breakIntervalMins' in data) || (data.breakIntervalMins is int && data.breakIntervalMins >= 5 && data.breakIntervalMins <= 60)) &&
+        (!('cooldownMins' in data) || (data.cooldownMins is int && data.cooldownMins >= 5 && data.cooldownMins <= 120)) &&
+        (!('permittedStart' in data) || (data.permittedStart is string && data.permittedStart.size() <= 5)) &&
+        (!('permittedEnd' in data) || (data.permittedEnd is string && data.permittedEnd.size() <= 5)) &&
+        (!('overlayInterruptionEnabled' in data) || data.overlayInterruptionEnabled is bool) &&
+        (!('monitoredPackages' in data) || (data.monitoredPackages is list && data.monitoredPackages.size() <= 30 && (data.monitoredPackages.size() == 0 || data.monitoredPackages[0] is string))) &&
+        (!('deviceOwnerSuspendEnabled' in data) || data.deviceOwnerSuspendEnabled is bool) &&
         data.policyVersion is int && data.policyVersion >= 1 &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidInterruptionEvent(data, parentId, childId, eventId) {
+      return data.keys().hasAll([
+          'eventId', 'parentId', 'childId', 'packageName', 'appLabel',
+          'reason', 'mode', 'actionTaken', 'minutesUsed', 'cooldownUntilMs', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'parentId', 'childId', 'packageName', 'appLabel',
+          'reason', 'mode', 'actionTaken', 'minutesUsed', 'cooldownUntilMs', 'createdAt'
+        ]) &&
+        data.eventId == eventId &&
+        data.parentId == parentId &&
+        data.childId == childId &&
+        data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 120 &&
+        data.appLabel is string && data.appLabel.size() >= 1 && data.appLabel.size() <= 80 &&
+        data.reason in ['DAILY_LIMIT', 'CONTINUOUS_LIMIT', 'OUTSIDE_PERMITTED_HOURS', 'BEDTIME', 'STUDY_TIME', 'MANUAL_PAUSE'] &&
+        data.mode in ['OVERLAY', 'DEVICE_OWNER_SUSPEND', 'NOTIFICATION_FALLBACK'] &&
+        data.actionTaken in ['PENDING', 'START_MISSION', 'TAKE_BREAK', 'PLAY_OUTSIDE', 'ASK_PARENT', 'DISMISSED', 'SUSPENDED'] &&
+        data.minutesUsed is int && data.minutesUsed >= 0 && data.minutesUsed <= 1440 &&
+        data.cooldownUntilMs is int && data.cooldownUntilMs >= 0 &&
+        data.createdAt is timestamp;
     }
 
     function isValidUsageLog(data, dateKey) {
@@ -275,16 +311,88 @@ service cloud.firestore {
 
     function isValidSubscription(data, parentId) {
       return data.keys().hasAll(['parentId', 'planId', 'planName', 'monthlyPriceUsd', 'monthlyCoinAllowance', 'status', 'billingProviderStatus', 'nextRenewalDate', 'updatedAt']) &&
-        data.keys().hasOnly(['parentId', 'planId', 'planName', 'monthlyPriceUsd', 'monthlyCoinAllowance', 'status', 'billingProviderStatus', 'nextRenewalDate', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'parentId', 'planId', 'planName', 'monthlyPriceUsd', 'monthlyCoinAllowance',
+          'status', 'billingProviderStatus', 'nextRenewalDate',
+          'maxChildren', 'monthlyEarningLimit', 'monthlyRedemptionLimit',
+          'allowanceUsed', 'allowanceRemaining', 'cycleStartDate', 'cycleEndDate',
+          'reportingLevel', 'premiumMissionsEnabled', 'updatedAt'
+        ]) &&
         data.parentId == parentId &&
         data.planId in ['EXPLORER_FREE', 'FAMILY_PLUS', 'FAMILY_PRO'] &&
         data.planName is string && data.planName.size() <= 60 &&
         (data.monthlyPriceUsd is int || data.monthlyPriceUsd is float) && data.monthlyPriceUsd >= 0 &&
         data.monthlyCoinAllowance is int && data.monthlyCoinAllowance >= 0 &&
         data.status in ['ACTIVE', 'PAUSED', 'CANCELLED'] &&
-        data.billingProviderStatus is string && data.billingProviderStatus.size() <= 60 &&
+        data.billingProviderStatus is string && data.billingProviderStatus.size() <= 100 &&
         data.nextRenewalDate is string && data.nextRenewalDate.size() <= 20 &&
+        (!('maxChildren' in data) || (data.maxChildren is int && data.maxChildren >= 1 && data.maxChildren <= 20)) &&
+        (!('monthlyEarningLimit' in data) || (data.monthlyEarningLimit is int && data.monthlyEarningLimit >= 0)) &&
+        (!('monthlyRedemptionLimit' in data) || (data.monthlyRedemptionLimit is int && data.monthlyRedemptionLimit >= 0)) &&
+        (!('allowanceUsed' in data) || (data.allowanceUsed is int && data.allowanceUsed >= 0)) &&
+        (!('allowanceRemaining' in data) || (data.allowanceRemaining is int && data.allowanceRemaining >= 0)) &&
+        (!('cycleStartDate' in data) || (data.cycleStartDate is string && data.cycleStartDate.size() <= 20)) &&
+        (!('cycleEndDate' in data) || (data.cycleEndDate is string && data.cycleEndDate.size() <= 20)) &&
+        (!('reportingLevel' in data) || data.reportingLevel in ['BASIC', 'STANDARD', 'ADVANCED']) &&
+        (!('premiumMissionsEnabled' in data) || data.premiumMissionsEnabled is bool) &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidSubscriptionPlan(data, planId) {
+      return data.keys().hasAll([
+          'planId', 'planName', 'audience', 'monthlyPriceUsd', 'monthlyCoinAllowance',
+          'maxChildren', 'monthlyEarningLimit', 'monthlyRedemptionLimit',
+          'reportingLevel', 'premiumMissionsEnabled', 'highlights', 'active', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'planId', 'planName', 'audience', 'monthlyPriceUsd', 'monthlyCoinAllowance',
+          'maxChildren', 'monthlyEarningLimit', 'monthlyRedemptionLimit',
+          'reportingLevel', 'premiumMissionsEnabled', 'highlights', 'active', 'updatedAt'
+        ]) &&
+        data.planId == planId &&
+        data.planId in ['EXPLORER_FREE', 'FAMILY_PLUS', 'FAMILY_PRO'] &&
+        data.planName is string && data.planName.size() >= 2 && data.planName.size() <= 60 &&
+        data.audience is string && data.audience.size() <= 120 &&
+        (data.monthlyPriceUsd is int || data.monthlyPriceUsd is float) && data.monthlyPriceUsd >= 0 &&
+        data.monthlyCoinAllowance is int && data.monthlyCoinAllowance >= 0 &&
+        data.maxChildren is int && data.maxChildren >= 1 && data.maxChildren <= 20 &&
+        data.monthlyEarningLimit is int && data.monthlyEarningLimit >= 50 &&
+        data.monthlyRedemptionLimit is int && data.monthlyRedemptionLimit >= 50 &&
+        data.reportingLevel in ['BASIC', 'STANDARD', 'ADVANCED'] &&
+        data.premiumMissionsEnabled is bool &&
+        data.highlights is list && data.highlights.size() <= 8 &&
+        data.active is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCreditTransaction(data, parentId, txId) {
+      return data.keys().hasAll([
+          'txId', 'parentId', 'type', 'amount', 'balanceAfter',
+          'planId', 'referenceId', 'note', 'createdBy', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'txId', 'parentId', 'type', 'amount', 'balanceAfter',
+          'planId', 'referenceId', 'note', 'createdBy', 'createdAt'
+        ]) &&
+        data.txId == txId &&
+        data.parentId == parentId &&
+        data.type in ['ALLOWANCE_RESET', 'ALLOWANCE_GRANTED', 'PLAN_CHANGE', 'ALLOWANCE_REVERSAL'] &&
+        data.amount is int &&
+        data.balanceAfter is int && data.balanceAfter >= 0 &&
+        data.planId in ['EXPLORER_FREE', 'FAMILY_PLUS', 'FAMILY_PRO'] &&
+        data.referenceId is string && data.referenceId.size() <= 128 &&
+        data.note is string && data.note.size() <= 240 &&
+        data.createdBy == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWishlistItem(data, parentId, childId, productId) {
+      return data.keys().hasAll(['productId', 'parentId', 'childId', 'createdAt']) &&
+        data.keys().hasOnly(['productId', 'parentId', 'childId', 'createdAt']) &&
+        data.productId == productId &&
+        data.parentId == parentId &&
+        data.childId == childId &&
+        data.createdAt is timestamp;
     }
 
     function isValidNotification(data, parentId, notificationId) {
@@ -409,19 +517,28 @@ service cloud.firestore {
         data.keys().hasOnly([
           'productId', 'name', 'description', 'category', 'ageSuitability',
           'priceCoins', 'stockQuantity', 'reservedQuantity', 'imageUrl',
-          'artworkKey', 'active', 'createdAt', 'updatedAt'
+          'imageUrls', 'artworkKey', 'rewardType', 'fulfillmentDetails',
+          'redemptionConditions', 'expiryDate', 'voucherProvider', 'featured',
+          'active', 'createdAt', 'updatedAt'
         ]) &&
         data.productId == productId &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
-        data.description is string && data.description.size() <= 400 &&
-        data.category is string && data.category.size() <= 40 &&
+        data.description is string && data.description.size() <= 800 &&
+        data.category is string && data.category.size() <= 60 &&
         data.ageSuitability is list && data.ageSuitability.size() >= 1 && data.ageSuitability.size() <= 3 &&
         data.ageSuitability[0] is string &&
-        data.priceCoins is int && data.priceCoins >= 10 && data.priceCoins <= 5000 &&
+        data.priceCoins is int && data.priceCoins >= 10 && data.priceCoins <= 10000 &&
         data.stockQuantity is int && data.stockQuantity >= 0 &&
         data.reservedQuantity is int && data.reservedQuantity >= 0 &&
-        data.imageUrl is string && data.imageUrl.size() <= 260 &&
+        data.imageUrl is string && data.imageUrl.size() <= 500 &&
+        (!('imageUrls' in data) || (data.imageUrls is list && data.imageUrls.size() <= 6)) &&
         data.artworkKey is string && data.artworkKey.size() <= 40 &&
+        (!('rewardType' in data) || data.rewardType in ['PHYSICAL', 'EXPERIENCE', 'VOUCHER']) &&
+        (!('fulfillmentDetails' in data) || (data.fulfillmentDetails is string && data.fulfillmentDetails.size() <= 400)) &&
+        (!('redemptionConditions' in data) || (data.redemptionConditions is string && data.redemptionConditions.size() <= 400)) &&
+        (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20)) &&
+        (!('voucherProvider' in data) || (data.voucherProvider is string && data.voucherProvider.size() <= 100)) &&
+        (!('featured' in data) || data.featured is bool) &&
         data.active is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -436,7 +553,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'orderId', 'parentId', 'childId', 'childName', 'childUid',
           'productId', 'productName', 'priceCoins', 'status', 'parentNote',
-          'courierName', 'trackingNumber', 'createdAt', 'updatedAt'
+          'courierName', 'trackingNumber', 'rewardType', 'bookingRef',
+          'voucherCode', 'billingSource', 'createdAt', 'updatedAt'
         ]) &&
         data.orderId == orderId &&
         isValidId(data.parentId) &&
@@ -450,6 +568,10 @@ service cloud.firestore {
         data.parentNote is string && data.parentNote.size() <= 240 &&
         data.courierName is string && data.courierName.size() <= 80 &&
         data.trackingNumber is string && data.trackingNumber.size() <= 80 &&
+        (!('rewardType' in data) || data.rewardType in ['PHYSICAL', 'EXPERIENCE', 'VOUCHER']) &&
+        (!('bookingRef' in data) || (data.bookingRef is string && data.bookingRef.size() <= 100)) &&
+        (!('voucherCode' in data) || (data.voucherCode is string && data.voucherCode.size() <= 120)) &&
+        (!('billingSource' in data) || data.billingSource in ['EARNED_COINS', 'SUBSCRIPTION_ALLOWANCE']) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -648,6 +770,10 @@ service cloud.firestore {
             (
               isLinkedChild(parentId, childId) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['avatarKey', 'updatedAt'])
+            ) ||
+            (
+              isLinkedChild(parentId, childId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['usageAccessGranted', 'overlayPermissionGranted', 'deviceOwnerEnrolled', 'updatedAt'])
             )
           );
         allow delete: if isValidId(parentId) && isValidId(childId) && (isParent(parentId) || isAdmin());
@@ -663,14 +789,30 @@ service cloud.firestore {
           allow delete: if isParent(parentId) || isAdmin();
         }
 
-        // Screen-time & offline usage logs
+        // Screen-time & offline usage logs (Parent, linked child device, or admin write bounded duration stats)
         match /usageLogs/{dateKey} {
           allow get: if isValidId(parentId) && isValidId(childId) && (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
           allow list: if isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin();
           allow create, update: if isValidId(parentId) && isValidId(childId) &&
-            (isParent(parentId) || isAdmin()) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin()) &&
             isValidUsageLog(incoming(), dateKey) &&
             incoming().updatedAt == request.time;
+          allow delete: if isParent(parentId) || isAdmin();
+        }
+
+        // Active screen-time interruption history
+        match /interruptionEvents/{eventId} {
+          allow get: if isValidId(parentId) && isValidId(childId) && isValidId(eventId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+          allow list: if isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin();
+          allow create: if isValidId(parentId) && isValidId(childId) && isValidId(eventId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin()) &&
+            isValidInterruptionEvent(incoming(), parentId, childId, eventId) &&
+            incoming().createdAt == request.time;
+          allow update: if isValidId(parentId) && isValidId(childId) && isValidId(eventId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin()) &&
+            isValidInterruptionEvent(incoming(), parentId, childId, eventId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['actionTaken']);
           allow delete: if isParent(parentId) || isAdmin();
         }
 
@@ -789,17 +931,42 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['read']);
           allow delete: if isParent(parentId) || isAdmin();
         }
+
+        // Child Gift Wishlist (Child & linked parent read/create/delete)
+        match /wishlist/{productId} {
+          allow get: if isValidId(parentId) && isValidId(childId) && isValidId(productId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+          allow list: if isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin();
+          allow create: if isValidId(parentId) && isValidId(childId) && isValidId(productId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin()) &&
+            isValidWishlistItem(incoming(), parentId, childId, productId) &&
+            incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isValidId(parentId) && isValidId(childId) && isValidId(productId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+        }
       }
 
       // Parent Subscription (NEVER accessible to children!)
       match /subscriptions/current {
         allow get: if isValidId(parentId) && (isParent(parentId) || isAdmin());
-        allow list: if false;
+        allow list: if isAdmin();
         allow create, update: if isValidId(parentId) &&
           (isParent(parentId) || isAdmin()) &&
           isValidSubscription(incoming(), parentId) &&
           incoming().updatedAt == request.time;
         allow delete: if isAdmin();
+      }
+
+      // Immutable Subscription Credit Transactions Ledger (NEVER accessible to children!)
+      match /creditTransactions/{txId} {
+        allow get: if isValidId(parentId) && isValidId(txId) && (isParent(parentId) || isAdmin());
+        allow list: if isParent(parentId) || isAdmin();
+        allow create: if isValidId(parentId) && isValidId(txId) &&
+          (isParent(parentId) || isAdmin()) &&
+          isValidCreditTransaction(incoming(), parentId, txId) &&
+          incoming().createdAt == request.time;
+        allow update, delete: if false;
       }
 
       // Parent Notifications (NEVER accessible to children!)
@@ -820,6 +987,22 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['read']);
         allow delete: if isParent(parentId) || isAdmin();
       }
+    }
+
+    // Global Subscription Plans Catalog (Verified read, Admin write only)
+    match /subscriptionPlans/{planId} {
+      allow get: if isValidId(planId) && isVerified();
+      allow list: if isVerified();
+      allow create, update: if isValidId(planId) &&
+        isAdmin() &&
+        isValidSubscriptionPlan(incoming(), planId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // Collection-group read for Admin credit ledger audit
+    match /{path=**}/creditTransactions/{txId} {
+      allow read: if isAdmin();
     }
 
     // Global Missions Catalog (Signed-in read, Admin write only)
@@ -904,7 +1087,7 @@ service cloud.firestore {
           (
             isAdmin() &&
             incoming().status in ['PACKING', 'DISPATCHED', 'DELIVERED', 'CANCELLED_REFUNDED'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'courierName', 'trackingNumber', 'parentNote', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'courierName', 'trackingNumber', 'bookingRef', 'voucherCode', 'parentNote', 'updatedAt'])
           ) ||
           (
             isParent(existing().parentId) &&

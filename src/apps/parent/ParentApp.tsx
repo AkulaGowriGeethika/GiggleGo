@@ -31,20 +31,25 @@ import {
   getProofPhoto,
   getRestrictionPolicy,
   getSubscription,
+  grantAllowanceCreditToChild,
   listActivePairingCodes,
   listAssignedTasks,
   listChildren,
+  listCreditTransactions,
   listDeviceTokens,
+  listInterruptionEvents,
   listMissions,
   listOrdersForParent,
   listParentNotifications,
   listParentSupportTickets,
   listSubmissions,
+  listSubscriptionPlans,
   listUsageLogs,
   listWalletLedger,
   markAllParentNotificationsRead,
   markNotificationRead,
   recordUsageLog,
+  renewSubscriptionAllowance,
   reviewGiftOrderAtomic,
   reviewSubmissionAtomic,
   revokeChildDeviceLink,
@@ -59,15 +64,17 @@ import {
   AssignedTask,
   AvatarKey,
   ChildProfile,
+  CreditTransaction,
   DeviceToken,
   GiftOrder,
+  InterruptionEvent,
   Mission,
   NotificationPreferences,
   PairingCode,
   ParentNotification,
   RestrictionPolicy,
-  SUBSCRIPTION_PLANS,
   Subscription,
+  SubscriptionPlanConfig,
   SupportTicket,
   TaskSubmission,
   UsageLog,
@@ -91,6 +98,7 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
   const [selectedChildId, setSelectedChildId] = useState('');
   const [policy, setPolicy] = useState<RestrictionPolicy | null>(null);
   const [usageLogs, setUsageLogs] = useState<UsageLog[]>([]);
+  const [interruptionEvents, setInterruptionEvents] = useState<InterruptionEvent[]>([]);
   const [submissions, setSubmissions] = useState<TaskSubmission[]>([]);
   const [assignedTasks, setAssignedTasks] = useState<AssignedTask[]>([]);
   const [missions, setMissions] = useState<Mission[]>([]);
@@ -101,6 +109,8 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
   const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences | null>(null);
   const [deviceTokens, setDeviceTokens] = useState<DeviceToken[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
+  const [plans, setPlans] = useState<SubscriptionPlanConfig[]>([]);
+  const [creditTxs, setCreditTxs] = useState<CreditTransaction[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -123,7 +133,7 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
     setLoading(true);
     try {
       await ensureUserAccount('PARENT');
-      const [kids, ords, codes, notifs, sub, tkts, prefs, tokens, mList] = await Promise.all([
+      const [kids, ords, codes, notifs, sub, tkts, prefs, tokens, mList, pList, crList] = await Promise.all([
         listChildren(user.uid),
         listOrdersForParent(user.uid),
         listActivePairingCodes(user.uid),
@@ -133,6 +143,8 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
         getNotificationPrefs(user.uid),
         listDeviceTokens(user.uid),
         listMissions(),
+        listSubscriptionPlans(),
+        listCreditTransactions(user.uid),
       ]);
       setChildren(kids);
       setOrders(ords);
@@ -143,6 +155,8 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
       setNotifPrefs(prefs);
       setDeviceTokens(tokens);
       setMissions(mList);
+      setPlans(pList);
+      setCreditTxs(crList);
 
       const activeId = selectedChildId && kids.some((k) => k.childId === selectedChildId)
         ? selectedChildId
@@ -150,21 +164,24 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
       setSelectedChildId(activeId);
 
       if (activeId) {
-        const [pol, logs, subs, led, asg] = await Promise.all([
+        const [pol, logs, subs, led, asg, ints] = await Promise.all([
           getRestrictionPolicy(user.uid, activeId),
           listUsageLogs(user.uid, activeId),
           listSubmissions(user.uid, activeId),
           listWalletLedger(user.uid, activeId),
           listAssignedTasks(user.uid, activeId).catch(() => []),
+          listInterruptionEvents(user.uid, activeId).catch(() => []),
         ]);
         setPolicy(pol);
         setUsageLogs(logs);
         setSubmissions(subs);
         setLedger(led);
         setAssignedTasks(asg);
+        setInterruptionEvents(ints);
       } else {
         setPolicy(null);
         setUsageLogs([]);
+        setInterruptionEvents([]);
         setSubmissions([]);
         setLedger([]);
         setAssignedTasks([]);
@@ -757,6 +774,7 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
                     child={activeChild}
                     policy={policy}
                     usageLogs={usageLogs}
+                    interruptionEvents={interruptionEvents}
                     onSavePolicy={async (next) => {
                       await saveRestrictionPolicy(user.uid, activeChild.childId, next, policy.policyVersion);
                       notify('Policy saved and synced to child device.', 'success');
@@ -816,6 +834,7 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
                   <ApprovalsAndWalletPanel
                     mode="wallet"
                     child={activeChild}
+                    subscription={subscription}
                     submissions={submissions}
                     ledger={ledger}
                     orders={orders}
@@ -825,6 +844,11 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
                     onAwardBonus={async (amount, note) => {
                       await awardParentBonusCoins(user.uid, activeChild.childId, amount, note);
                       notify(`Awarded +${amount} bonus coins to ${activeChild.name}.`, 'success');
+                      await loadParentWorkspace();
+                    }}
+                    onGrantAllowance={async (amount, note) => {
+                      await grantAllowanceCreditToChild(user.uid, activeChild.childId, amount, note);
+                      notify(`Granted ${amount} allowance credits to ${activeChild.name}.`, 'success');
                       await loadParentWorkspace();
                     }}
                     onReviewOrder={async (orderId, decision, note) => {
@@ -933,11 +957,51 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
               {tab === 'subscription' && (
                 <div className="space-y-8">
                   <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
-                    <strong>Billing integration note:</strong> Selecting a plan updates your stored GiggleGo subscription record. Live card billing and automated renewals require connecting Stripe or Google Play Billing credentials in your production environment.
+                    <strong>Billing integration note:</strong> Selecting or renewing a plan updates your stored GiggleGo subscription record and monthly credit limits dynamically. Live card payments and automated renewals require connecting Stripe or Google Play Billing credentials.
                   </div>
 
+                  {/* Active Plan Credit Allowance & Limits Summary */}
+                  <section className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-wrap items-center justify-between gap-6">
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-teal-700">Current Subscription Allowance Wallet</p>
+                      <h2 className="font-display text-2xl font-bold text-slate-900">
+                        {subscription?.planName ?? 'Explorer Free'}
+                      </h2>
+                      <p className="text-xs text-slate-600 tabular-nums">
+                        Profiles: {children.length}/{subscription?.maxChildren ?? 1} · Earning limit:{' '}
+                        {subscription?.monthlyEarningLimit ?? 350}/mo · Redemption limit:{' '}
+                        {subscription?.monthlyRedemptionLimit ?? 300}/mo · Reporting:{' '}
+                        {subscription?.reportingLevel ?? 'BASIC'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-6">
+                      <div className="text-right">
+                        <p className="text-[11px] text-slate-500">Allowance remaining</p>
+                        <p className="font-mono text-2xl font-bold text-teal-800 tabular-nums">
+                          {subscription?.allowanceRemaining ?? subscription?.monthlyCoinAllowance ?? 0}
+                          <span className="text-xs font-normal text-slate-500 ml-1">
+                            / {subscription?.monthlyCoinAllowance ?? 0}
+                          </span>
+                        </p>
+                      </div>
+                      {subscription && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await renewSubscriptionAllowance(user.uid);
+                            notify('Billing cycle renewed and monthly reward allowance reset.', 'success');
+                            await loadParentWorkspace();
+                          }}
+                          className="rounded-xl border border-teal-300 bg-teal-50 px-4 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100"
+                        >
+                          Renew cycle
+                        </button>
+                      )}
+                    </div>
+                  </section>
+
                   <div className="grid gap-5 md:grid-cols-3">
-                    {SUBSCRIPTION_PLANS.map((plan) => {
+                    {plans.map((plan) => {
                       const active = (subscription?.planId ?? 'EXPLORER_FREE') === plan.planId;
                       return (
                         <div
@@ -955,7 +1019,15 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
                               </span>
                               <span className="text-xs text-slate-500">/ month</span>
                             </p>
-                            <ul className="mt-5 space-y-2 text-xs text-slate-700">
+                            <p className="mt-2 text-xs text-slate-600 tabular-nums">
+                              Up to {plan.maxChildren} child{plan.maxChildren === 1 ? '' : 'ren'} ·{' '}
+                              {plan.monthlyCoinAllowance} allowance credits/mo
+                            </p>
+                            <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                              Earn cap {plan.monthlyEarningLimit} · Redeem cap {plan.monthlyRedemptionLimit} ·{' '}
+                              {plan.reportingLevel} reports
+                            </p>
+                            <ul className="mt-4 space-y-2 text-xs text-slate-700">
                               {plan.highlights.map((h) => (
                                 <li key={h} className="flex items-start gap-2">
                                   <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
@@ -969,7 +1041,7 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
                             disabled={active}
                             onClick={async () => {
                               await updateSubscriptionPlan(user.uid, plan.planId);
-                              notify(`Plan set to ${plan.planName}.`, 'success');
+                              notify(`Plan updated to ${plan.planName}. Credit limits refreshed.`, 'success');
                               await loadParentWorkspace();
                             }}
                             className={`mt-6 w-full rounded-xl py-2.5 text-sm font-semibold transition-colors ${
@@ -984,6 +1056,54 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
                       );
                     })}
                   </div>
+
+                  {/* Subscription Credit Transactions Ledger */}
+                  <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+                    <div className="px-6 py-4 border-b border-slate-100">
+                      <h2 className="font-display text-base font-bold text-slate-900">
+                        Subscription credit transactions
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Separate immutable ledger tracking plan allowance credits, grants, and cycle resets.
+                      </p>
+                    </div>
+                    {creditTxs.length === 0 ? (
+                      <p className="p-6 text-sm text-slate-500">
+                        No allowance transactions yet. Select or renew a plan to record your cycle.
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                          <thead className="bg-slate-50 text-xs text-slate-500">
+                            <tr>
+                              <th className="px-6 py-3 font-medium">Type</th>
+                              <th className="px-6 py-3 font-medium">Note</th>
+                              <th className="px-6 py-3 font-medium text-right">Amount</th>
+                              <th className="px-6 py-3 font-medium text-right">Allowance left</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {creditTxs.map((tx) => (
+                              <tr key={tx.txId}>
+                                <td className="px-6 py-3 text-xs text-slate-600">{tx.type.replaceAll('_', ' ')}</td>
+                                <td className="px-6 py-3 text-slate-900">{tx.note}</td>
+                                <td
+                                  className={`px-6 py-3 text-right font-mono font-semibold tabular-nums ${
+                                    tx.amount >= 0 ? 'text-teal-700' : 'text-rose-700'
+                                  }`}
+                                >
+                                  {tx.amount >= 0 ? `+${tx.amount}` : tx.amount}
+                                </td>
+                                <td className="px-6 py-3 text-right font-mono tabular-nums text-slate-700">
+                                  {tx.balanceAfter}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
 
                   <div className="grid gap-6 lg:grid-cols-2">
                     <form

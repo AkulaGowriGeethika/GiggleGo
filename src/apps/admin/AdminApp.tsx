@@ -5,24 +5,29 @@ import {
   BarChart3,
   Bell,
   Compass,
+  CreditCard,
   Database,
   LifeBuoy,
   LogOut,
   Package,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Truck,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { formatFriendlyError } from '../../lib/firebase';
 import {
+  deleteProductAsAdmin,
   ensureUserAccount,
   listAdminNotificationsAsAdmin,
+  listAllCreditTransactionsAsAdmin,
   listAllOrdersAsAdmin,
   listAllSupportTicketsAsAdmin,
   listAuditLogsAsAdmin,
   listMissions,
   listProducts,
+  listSubscriptionPlans,
   markAdminNotificationRead,
   refundOrderAtomicAsAdmin,
   replySupportTicketAsAdmin,
@@ -30,13 +35,16 @@ import {
   updateOrderFulfillmentAsAdmin,
   upsertMissionAsAdmin,
   upsertProductAsAdmin,
+  upsertSubscriptionPlanAsAdmin,
 } from '../../lib/gigglegoService';
 import {
   AdminNotification,
   AGE_GROUP_LABELS,
   AgeGroup,
   AuditLog,
+  CreditTransaction,
   Difficulty,
+  GIFT_CATEGORIES,
   GiftOrder,
   MISSION_CATEGORIES,
   Mission,
@@ -44,12 +52,16 @@ import {
   OrderStatus,
   Product,
   ProofType,
+  REWARD_TYPE_LABELS,
+  ReportingLevel,
+  RewardType,
+  SubscriptionPlanConfig,
   SupportTicket,
 } from '../../types/gigglego';
 import { ProductVisual } from '../../components/ui/ProductVisual';
 import { useToast } from '../../components/ui/ToastProvider';
 
-type AdminTab = 'overview' | 'inventory' | 'orders' | 'missions' | 'alerts' | 'support' | 'audit';
+type AdminTab = 'overview' | 'inventory' | 'orders' | 'plans' | 'missions' | 'alerts' | 'support' | 'audit';
 
 const ALL_AGE_GROUPS: AgeGroup[] = ['LITTLE_EXPLORERS', 'ADVENTURE_SEEKERS', 'CHALLENGE_MASTERS'];
 
@@ -64,6 +76,8 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [adminAlerts, setAdminAlerts] = useState<AdminNotification[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [plans, setPlans] = useState<SubscriptionPlanConfig[]>([]);
+  const [creditTxs, setCreditTxs] = useState<CreditTransaction[]>([]);
   const [loading, setLoading] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
@@ -71,11 +85,18 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [pName, setPName] = useState('');
   const [pDesc, setPDesc] = useState('');
-  const [pCategory, setPCategory] = useState('Creativity');
+  const [pCategory, setPCategory] = useState<string>(GIFT_CATEGORIES[0]);
   const [pPrice, setPPrice] = useState(200);
   const [pStock, setPStock] = useState(10);
   const [pImageUrl, setPImageUrl] = useState('');
-  const [pArtworkKey, setPArtworkKey] = useState('journal');
+  const [pImageUrlsText, setPImageUrlsText] = useState('');
+  const [pArtworkKey, setPArtworkKey] = useState('toys');
+  const [pRewardType, setPRewardType] = useState<RewardType>('PHYSICAL');
+  const [pFulfillment, setPFulfillment] = useState('');
+  const [pConditions, setPConditions] = useState('');
+  const [pExpiry, setPExpiry] = useState('');
+  const [pProvider, setPProvider] = useState('');
+  const [pFeatured, setPFeatured] = useState(false);
   const [pAges, setPAges] = useState<AgeGroup[]>(['ADVENTURE_SEEKERS']);
   const [pActive, setPActive] = useState(true);
 
@@ -92,23 +113,31 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
   const [mAges, setMAges] = useState<AgeGroup[]>(['LITTLE_EXPLORERS', 'ADVENTURE_SEEKERS']);
   const [mActive, setMActive] = useState(true);
 
-  // Order courier drafts
+  // Order courier & experience booking drafts
   const [courierDraft, setCourierDraft] = useState<Record<string, string>>({});
   const [trackingDraft, setTrackingDraft] = useState<Record<string, string>>({});
+  const [bookingDraft, setBookingDraft] = useState<Record<string, string>>({});
+  const [voucherDraft, setVoucherDraft] = useState<Record<string, string>>({});
   const [ticketReplyDraft, setTicketReplyDraft] = useState<Record<string, string>>({});
+
+  // Plan editor drafts
+  const [planDrafts, setPlanDrafts] = useState<Record<string, SubscriptionPlanConfig>>({});
+  const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
 
   const loadAdminData = useCallback(async () => {
     if (!user || !isAdmin) return;
     setLoading(true);
     try {
       await ensureUserAccount('ADMIN');
-      const [pList, mList, oList, tList, logs, alerts] = await Promise.all([
+      const [pList, mList, oList, tList, logs, alerts, planList, crList] = await Promise.all([
         listProducts(),
         listMissions(),
         listAllOrdersAsAdmin(),
         listAllSupportTicketsAsAdmin(),
         listAuditLogsAsAdmin(),
         listAdminNotificationsAsAdmin().catch(() => []),
+        listSubscriptionPlans(),
+        listAllCreditTransactionsAsAdmin().catch(() => []),
       ]);
       setProducts(pList);
       setMissions(mList);
@@ -116,6 +145,11 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
       setTickets(tList);
       setAuditLogs(logs);
       setAdminAlerts(alerts);
+      setPlans(planList);
+      setCreditTxs(crList);
+      const drafts: Record<string, SubscriptionPlanConfig> = {};
+      for (const pl of planList) drafts[pl.planId] = { ...pl };
+      setPlanDrafts(drafts);
     } catch (err) {
       notify(formatFriendlyError(err), 'error');
     } finally {
@@ -152,7 +186,10 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
     setSeeding(true);
     try {
       const res = await seedInitialCatalogAsAdmin();
-      notify(`Seeded ${res.missionsAdded} missions and ${res.productsAdded} gifts.`, 'success');
+      notify(
+        `Seeded ${res.missionsAdded} missions, ${res.productsAdded} gifts, and ${res.plansAdded} subscription plans.`,
+        'success',
+      );
       await loadAdminData();
     } catch (err) {
       notify(formatFriendlyError(err), 'error');
@@ -165,11 +202,18 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
     setEditingProduct(null);
     setPName('');
     setPDesc('');
-    setPCategory('Creativity');
+    setPCategory(GIFT_CATEGORIES[0]);
     setPPrice(200);
     setPStock(10);
     setPImageUrl('');
-    setPArtworkKey('journal');
+    setPImageUrlsText('');
+    setPArtworkKey('toys');
+    setPRewardType('PHYSICAL');
+    setPFulfillment('');
+    setPConditions('');
+    setPExpiry('');
+    setPProvider('');
+    setPFeatured(false);
     setPAges(['ADVENTURE_SEEKERS']);
     setPActive(true);
   };
@@ -180,6 +224,15 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
       notify('Select at least one age group.', 'error');
       return;
     }
+    const parsedGallery = pImageUrlsText
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    const primaryImg = pImageUrl.trim() || parsedGallery[0] || '';
+    const finalGallery =
+      parsedGallery.length > 0 ? parsedGallery : primaryImg ? [primaryImg] : [];
+
     try {
       await upsertProductAsAdmin(
         {
@@ -189,13 +242,20 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
           ageSuitability: pAges,
           priceCoins: pPrice,
           stockQuantity: pStock,
-          imageUrl: pImageUrl,
+          imageUrl: primaryImg,
+          imageUrls: finalGallery,
           artworkKey: pArtworkKey,
+          rewardType: pRewardType,
+          fulfillmentDetails: pFulfillment.trim(),
+          redemptionConditions: pConditions.trim(),
+          expiryDate: pExpiry.trim(),
+          voucherProvider: pProvider.trim(),
+          featured: pFeatured,
           active: pActive,
         },
         editingProduct ?? undefined,
       );
-      notify(editingProduct ? 'Product updated.' : 'Product created.', 'success');
+      notify(editingProduct ? 'Gift product updated.' : 'Gift product created.', 'success');
       resetProductForm();
       await loadAdminData();
     } catch (err) {
@@ -326,6 +386,7 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
     { id: 'overview', label: 'Overview', icon: BarChart3 },
     { id: 'inventory', label: 'Inventory', icon: Package },
     { id: 'orders', label: 'Fulfillment', icon: Truck },
+    { id: 'plans', label: 'Plans & Credits', icon: CreditCard },
     { id: 'missions', label: 'Missions', icon: Compass },
     { id: 'alerts', label: 'Alerts', icon: Bell },
     { id: 'support', label: 'Support', icon: LifeBuoy },
@@ -451,7 +512,7 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
                       <div>
                         <h2 className="font-display text-lg font-bold text-slate-900">Initialize the GiggleGo catalog</h2>
                         <p className="text-sm text-slate-600 mt-1">
-                          Populate 16 age-adaptive offline missions and 8 physical gift products into Firestore.
+                          Populate 16 age-adaptive offline missions, 27 marketplace rewards across 9 categories, and 3 subscription plans into Firestore.
                         </p>
                       </div>
                       <button
@@ -517,15 +578,15 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
                 <div className="grid gap-6 lg:grid-cols-12">
                   <form
                     onSubmit={handleSaveProduct}
-                    className="lg:col-span-4 rounded-xl border border-slate-200 bg-white p-6 space-y-4 h-fit"
+                    className="lg:col-span-4 rounded-xl border border-slate-200 bg-white p-6 space-y-3.5 h-fit"
                   >
                     <h2 className="font-display text-base font-bold text-slate-900">
-                      {editingProduct ? 'Edit gift product' : 'Create gift product'}
+                      {editingProduct ? 'Edit marketplace reward' : 'Add marketplace reward'}
                     </h2>
                     <input
                       type="text"
                       required
-                      placeholder="Product name"
+                      placeholder="Gift / experience name"
                       value={pName}
                       onChange={(e) => setPName(e.target.value)}
                       className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
@@ -533,42 +594,41 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
                     <textarea
                       rows={3}
                       required
-                      placeholder="Description"
+                      maxLength={800}
+                      placeholder="Attractive description"
                       value={pDesc}
                       onChange={(e) => setPDesc(e.target.value)}
                       className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
                     />
-                    <div className="grid grid-cols-2 gap-3">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Category"
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <select
                         value={pCategory}
                         onChange={(e) => setPCategory(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                      />
-                      <select
-                        value={pArtworkKey}
-                        onChange={(e) => setPArtworkKey(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium"
                       >
-                        <option value="journal">Journal SVG</option>
-                        <option value="chess">Chess SVG</option>
-                        <option value="origami">Origami SVG</option>
-                        <option value="jumprope">Jump Rope SVG</option>
-                        <option value="watercolor">Watercolor</option>
-                        <option value="rover">Solar Rover</option>
-                        <option value="telescope">Telescope</option>
-                        <option value="backpack">Backpack</option>
+                        {GIFT_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={pRewardType}
+                        onChange={(e) => setPRewardType(e.target.value as RewardType)}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium"
+                      >
+                        <option value="PHYSICAL">Physical gift</option>
+                        <option value="EXPERIENCE">Experience pass</option>
+                        <option value="VOUCHER">Voucher / ticket</option>
                       </select>
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-[11px] text-slate-500 mb-1">Price (GiggleCoins)</label>
                         <input
                           type="number"
                           min={10}
-                          max={5000}
+                          max={10000}
                           value={pPrice}
                           onChange={(e) => setPPrice(Number(e.target.value))}
                           className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm tabular-nums"
@@ -588,11 +648,51 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
                     </div>
                     <input
                       type="text"
-                      placeholder="Image URL (optional)"
+                      placeholder="Primary image URL (https:// or /src/assets/...)"
                       value={pImageUrl}
                       onChange={(e) => setPImageUrl(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
                     />
+                    <textarea
+                      rows={2}
+                      placeholder="Additional gallery image URLs (one per line, up to 6)"
+                      value={pImageUrlsText}
+                      onChange={(e) => setPImageUrlsText(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      maxLength={400}
+                      placeholder="Delivery or experience fulfillment details"
+                      value={pFulfillment}
+                      onChange={(e) => setPFulfillment(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      maxLength={400}
+                      placeholder="Redemption conditions (optional)"
+                      value={pConditions}
+                      onChange={(e) => setPConditions(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                    />
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="text"
+                        maxLength={100}
+                        placeholder="Partner / provider"
+                        value={pProvider}
+                        onChange={(e) => setPProvider(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                      />
+                      <input
+                        type="date"
+                        value={pExpiry}
+                        onChange={(e) => setPExpiry(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                        aria-label="Expiry date"
+                      />
+                    </div>
                     <div className="space-y-1.5">
                       <p className="text-[11px] text-slate-500">Age suitability</p>
                       {ALL_AGE_GROUPS.map((g) => (
@@ -607,16 +707,22 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
                         </label>
                       ))}
                     </div>
-                    <label className="flex items-center gap-2 text-xs text-slate-700">
-                      <input type="checkbox" checked={pActive} onChange={(e) => setPActive(e.target.checked)} />
-                      Active in Kids Gift Shop
-                    </label>
+                    <div className="flex items-center gap-5">
+                      <label className="flex items-center gap-2 text-xs text-slate-700">
+                        <input type="checkbox" checked={pActive} onChange={(e) => setPActive(e.target.checked)} />
+                        Active
+                      </label>
+                      <label className="flex items-center gap-2 text-xs text-slate-700">
+                        <input type="checkbox" checked={pFeatured} onChange={(e) => setPFeatured(e.target.checked)} />
+                        Featured
+                      </label>
+                    </div>
                     <div className="flex gap-2">
                       <button
                         type="submit"
                         className="flex-1 rounded-lg bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                       >
-                        {editingProduct ? 'Save changes' : 'Add product'}
+                        {editingProduct ? 'Save changes' : 'Add reward'}
                       </button>
                       {editingProduct && (
                         <button
@@ -635,12 +741,11 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
                       <table className="w-full text-left text-sm">
                         <thead className="bg-slate-50 text-xs text-slate-500">
                           <tr>
-                            <th className="px-4 py-3 font-medium">Product</th>
+                            <th className="px-4 py-3 font-medium">Reward</th>
                             <th className="px-4 py-3 font-medium text-right">Coins</th>
                             <th className="px-4 py-3 font-medium text-right">Stock</th>
-                            <th className="px-4 py-3 font-medium text-right">Reserved</th>
                             <th className="px-4 py-3 font-medium">Status</th>
-                            <th className="px-4 py-3 font-medium text-right">Edit</th>
+                            <th className="px-4 py-3 font-medium text-right">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -650,38 +755,62 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
                                 <ProductVisual product={p} className="h-10 w-12 rounded-md shrink-0" />
                                 <div>
                                   <p className="font-medium text-slate-900">{p.name}</p>
-                                  <p className="text-xs text-slate-500">{p.category}</p>
+                                  <p className="text-xs text-slate-500">
+                                    {p.category} · {p.rewardType ? REWARD_TYPE_LABELS[p.rewardType] : 'Physical gift'}
+                                    {p.featured ? ' · Featured' : ''}
+                                  </p>
                                 </div>
                               </td>
                               <td className="px-4 py-3 text-right font-mono tabular-nums">{p.priceCoins}</td>
-                              <td className="px-4 py-3 text-right font-mono tabular-nums">{p.stockQuantity}</td>
-                              <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-500">
-                                {p.reservedQuantity}
+                              <td className="px-4 py-3 text-right font-mono tabular-nums">
+                                {p.stockQuantity}
+                                <span className="text-[11px] text-slate-400 ml-1">({p.reservedQuantity} rsv)</span>
                               </td>
                               <td className="px-4 py-3 text-xs font-semibold">
                                 <span className={p.active ? 'text-emerald-700' : 'text-slate-400'}>
                                   {p.active ? 'Active' : 'Hidden'}
                                 </span>
                               </td>
-                              <td className="px-4 py-3 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingProduct(p);
-                                    setPName(p.name);
-                                    setPDesc(p.description);
-                                    setPCategory(p.category);
-                                    setPPrice(p.priceCoins);
-                                    setPStock(p.stockQuantity);
-                                    setPImageUrl(p.imageUrl);
-                                    setPArtworkKey(p.artworkKey);
-                                    setPAges(p.ageSuitability);
-                                    setPActive(p.active);
-                                  }}
-                                  className="text-xs font-semibold text-teal-700 hover:underline"
-                                >
-                                  Edit
-                                </button>
+                              <td className="px-4 py-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingProduct(p);
+                                      setPName(p.name);
+                                      setPDesc(p.description);
+                                      setPCategory(p.category);
+                                      setPPrice(p.priceCoins);
+                                      setPStock(p.stockQuantity);
+                                      setPImageUrl(p.imageUrl);
+                                      setPImageUrlsText((p.imageUrls ?? []).join('\n'));
+                                      setPArtworkKey(p.artworkKey);
+                                      setPRewardType(p.rewardType ?? 'PHYSICAL');
+                                      setPFulfillment(p.fulfillmentDetails ?? '');
+                                      setPConditions(p.redemptionConditions ?? '');
+                                      setPExpiry(p.expiryDate ?? '');
+                                      setPProvider(p.voucherProvider ?? '');
+                                      setPFeatured(Boolean(p.featured));
+                                      setPAges(p.ageSuitability);
+                                      setPActive(p.active);
+                                    }}
+                                    className="text-xs font-semibold text-teal-700 hover:underline"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await deleteProductAsAdmin(p.productId);
+                                      notify(`Removed "${p.name}".`, 'info');
+                                      await loadAdminData();
+                                    }}
+                                    className="text-slate-400 hover:text-rose-700"
+                                    aria-label={`Delete ${p.name}`}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -696,91 +825,310 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
               {tab === 'orders' && (
                 <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
                   <div className="px-6 py-4 border-b border-slate-100">
-                    <h2 className="font-display text-base font-bold text-slate-900">Gift order fulfillment queue</h2>
+                    <h2 className="font-display text-base font-bold text-slate-900">
+                      Gift, experience & voucher fulfillment queue
+                    </h2>
                     <p className="text-xs text-slate-500">
-                      Courier tracking numbers are stored manually here until a live carrier webhook integration is configured.
+                      Courier tracking numbers, partner booking references, and voucher codes are entered manually until live carrier/provider APIs are connected.
                     </p>
                   </div>
                   {orders.length === 0 ? (
                     <p className="p-8 text-sm text-slate-500 text-center">No gift orders yet.</p>
                   ) : (
                     <div className="divide-y divide-slate-100">
-                      {orders.map((ord) => (
-                        <div key={ord.orderId} className="p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-                          <div>
-                            <p className="text-sm font-semibold text-slate-900">
-                              {ord.productName}{' '}
-                              <span className="font-mono text-xs font-normal text-slate-500">
-                                · {ord.priceCoins} coins · for {ord.childName}
-                              </span>
-                            </p>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                              Status: <strong className="text-slate-800">{ord.status.replaceAll('_', ' ')}</strong>
-                              {ord.trackingNumber ? ` · ${ord.courierName} #${ord.trackingNumber}` : ''}
-                            </p>
-                          </div>
-
-                          {ord.status !== 'REQUESTED_BY_CHILD' &&
-                            ord.status !== 'PARENT_REJECTED' &&
-                            ord.status !== 'CANCELLED_REFUNDED' && (
-                              <div className="flex flex-wrap items-center gap-2">
-                                <input
-                                  type="text"
-                                  placeholder="Courier name"
-                                  value={courierDraft[ord.orderId] ?? ord.courierName}
-                                  onChange={(e) =>
-                                    setCourierDraft((prev) => ({ ...prev, [ord.orderId]: e.target.value }))
-                                  }
-                                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs w-32"
-                                />
-                                <input
-                                  type="text"
-                                  placeholder="Tracking #"
-                                  value={trackingDraft[ord.orderId] ?? ord.trackingNumber}
-                                  onChange={(e) =>
-                                    setTrackingDraft((prev) => ({ ...prev, [ord.orderId]: e.target.value }))
-                                  }
-                                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs w-36 font-mono"
-                                />
-                                {(['PACKING', 'DISPATCHED', 'DELIVERED'] as Array<Extract<OrderStatus, 'PACKING' | 'DISPATCHED' | 'DELIVERED'>>).map(
-                                  (next) => (
-                                    <button
-                                      key={next}
-                                      type="button"
-                                      onClick={async () => {
-                                        await updateOrderFulfillmentAsAdmin(
-                                          ord.orderId,
-                                          next,
-                                          courierDraft[ord.orderId] ?? ord.courierName,
-                                          trackingDraft[ord.orderId] ?? ord.trackingNumber,
-                                          `Updated to ${next}`,
-                                        );
-                                        notify(`Order marked ${next}.`, 'success');
-                                        await loadAdminData();
-                                      }}
-                                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100"
-                                    >
-                                      {next}
-                                    </button>
-                                  ),
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await refundOrderAtomicAsAdmin(ord, 'Order cancelled and refunded by admin');
-                                    notify('Order refunded and stock restored.', 'info');
-                                    await loadAdminData();
-                                  }}
-                                  className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-                                >
-                                  Refund
-                                </button>
+                      {orders.map((ord) => {
+                        const isDigital = ord.rewardType === 'EXPERIENCE' || ord.rewardType === 'VOUCHER';
+                        return (
+                          <div key={ord.orderId} className="p-5 flex flex-col gap-3">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <p className="text-sm font-semibold text-slate-900">
+                                  {ord.productName}{' '}
+                                  <span className="font-mono text-xs font-normal text-slate-500">
+                                    · {ord.priceCoins} coins · for {ord.childName}
+                                  </span>
+                                </p>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                  Type: {ord.rewardType ? REWARD_TYPE_LABELS[ord.rewardType] : 'Physical gift'} · Status:{' '}
+                                  <strong className="text-slate-800">{ord.status.replaceAll('_', ' ')}</strong>
+                                  {ord.trackingNumber ? ` · ${ord.courierName} #${ord.trackingNumber}` : ''}
+                                  {ord.bookingRef ? ` · Ref: ${ord.bookingRef}` : ''}
+                                  {ord.voucherCode ? ` · Code: ${ord.voucherCode}` : ''}
+                                </p>
                               </div>
-                            )}
-                        </div>
-                      ))}
+                            </div>
+
+                            {ord.status !== 'REQUESTED_BY_CHILD' &&
+                              ord.status !== 'PARENT_REJECTED' &&
+                              ord.status !== 'CANCELLED_REFUNDED' && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {!isDigital ? (
+                                    <>
+                                      <input
+                                        type="text"
+                                        placeholder="Courier name"
+                                        value={courierDraft[ord.orderId] ?? ord.courierName}
+                                        onChange={(e) =>
+                                          setCourierDraft((prev) => ({ ...prev, [ord.orderId]: e.target.value }))
+                                        }
+                                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs w-32"
+                                      />
+                                      <input
+                                        type="text"
+                                        placeholder="Tracking #"
+                                        value={trackingDraft[ord.orderId] ?? ord.trackingNumber}
+                                        onChange={(e) =>
+                                          setTrackingDraft((prev) => ({ ...prev, [ord.orderId]: e.target.value }))
+                                        }
+                                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs w-36 font-mono"
+                                      />
+                                    </>
+                                  ) : (
+                                    <>
+                                      <input
+                                        type="text"
+                                        placeholder="Booking ref (manual)"
+                                        value={bookingDraft[ord.orderId] ?? ord.bookingRef ?? ''}
+                                        onChange={(e) =>
+                                          setBookingDraft((prev) => ({ ...prev, [ord.orderId]: e.target.value }))
+                                        }
+                                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs w-40 font-mono"
+                                      />
+                                      <input
+                                        type="text"
+                                        placeholder="Voucher code (manual)"
+                                        value={voucherDraft[ord.orderId] ?? ord.voucherCode ?? ''}
+                                        onChange={(e) =>
+                                          setVoucherDraft((prev) => ({ ...prev, [ord.orderId]: e.target.value }))
+                                        }
+                                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs w-40 font-mono"
+                                      />
+                                    </>
+                                  )}
+                                  {(['PACKING', 'DISPATCHED', 'DELIVERED'] as Array<Extract<OrderStatus, 'PACKING' | 'DISPATCHED' | 'DELIVERED'>>).map(
+                                    (next) => (
+                                      <button
+                                        key={next}
+                                        type="button"
+                                        onClick={async () => {
+                                          await updateOrderFulfillmentAsAdmin(
+                                            ord.orderId,
+                                            next,
+                                            courierDraft[ord.orderId] ?? ord.courierName,
+                                            trackingDraft[ord.orderId] ?? ord.trackingNumber,
+                                            `Updated to ${next}`,
+                                            bookingDraft[ord.orderId] ?? ord.bookingRef ?? '',
+                                            voucherDraft[ord.orderId] ?? ord.voucherCode ?? '',
+                                          );
+                                          notify(`Order marked ${next}.`, 'success');
+                                          await loadAdminData();
+                                        }}
+                                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100"
+                                      >
+                                        {next}
+                                      </button>
+                                    ),
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await refundOrderAtomicAsAdmin(ord, 'Order cancelled and refunded by admin');
+                                      notify('Order refunded, coins returned, and stock restored.', 'info');
+                                      await loadAdminData();
+                                    }}
+                                    className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                                  >
+                                    Refund
+                                  </button>
+                                </div>
+                              )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* SUBSCRIPTION PLANS & CREDIT TRANSACTIONS */}
+              {tab === 'plans' && (
+                <div className="space-y-6">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
+                    Changes saved here update Firestore <code className="font-mono">subscriptionPlans</code> immediately and reflect dynamically in the Parent App. Live payment charging requires Stripe or Google Play Billing configuration.
+                  </div>
+
+                  <div className="grid gap-5 lg:grid-cols-3">
+                    {plans.map((pl) => {
+                      const draft = planDrafts[pl.planId] ?? pl;
+                      const updateDraft = (patch: Partial<SubscriptionPlanConfig>) => {
+                        setPlanDrafts((prev) => ({ ...prev, [pl.planId]: { ...draft, ...patch } }));
+                      };
+                      return (
+                        <div key={pl.planId} className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h2 className="font-display text-lg font-bold text-slate-900">{draft.planName}</h2>
+                            <span className="font-mono text-[11px] text-slate-500">{draft.planId}</span>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">Display name</label>
+                            <input
+                              type="text"
+                              value={draft.planName}
+                              onChange={(e) => updateDraft({ planName: e.target.value })}
+                              className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">Price ($/mo)</label>
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={draft.monthlyPriceUsd}
+                                onChange={(e) => updateDraft({ monthlyPriceUsd: Number(e.target.value) })}
+                                className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">Max children</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                value={draft.maxChildren}
+                                onChange={(e) => updateDraft({ maxChildren: Number(e.target.value) })}
+                                className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm tabular-nums"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">Monthly credit allowance</label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={20000}
+                              value={draft.monthlyCoinAllowance}
+                              onChange={(e) => updateDraft({ monthlyCoinAllowance: Number(e.target.value) })}
+                              className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm tabular-nums"
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">Earn cap / mo</label>
+                              <input
+                                type="number"
+                                min={50}
+                                max={50000}
+                                value={draft.monthlyEarningLimit}
+                                onChange={(e) => updateDraft({ monthlyEarningLimit: Number(e.target.value) })}
+                                className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">Redeem cap / mo</label>
+                              <input
+                                type="number"
+                                min={50}
+                                max={50000}
+                                value={draft.monthlyRedemptionLimit}
+                                onChange={(e) => updateDraft({ monthlyRedemptionLimit: Number(e.target.value) })}
+                                className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm tabular-nums"
+                              />
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2.5 items-center">
+                            <select
+                              value={draft.reportingLevel}
+                              onChange={(e) => updateDraft({ reportingLevel: e.target.value as ReportingLevel })}
+                              className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                            >
+                              <option value="BASIC">Basic reports</option>
+                              <option value="STANDARD">Standard reports</option>
+                              <option value="ADVANCED">Advanced reports</option>
+                            </select>
+                            <label className="flex items-center gap-2 text-xs text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={draft.premiumMissionsEnabled}
+                                onChange={(e) => updateDraft({ premiumMissionsEnabled: e.target.checked })}
+                              />
+                              Premium missions
+                            </label>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={savingPlanId === pl.planId}
+                            onClick={async () => {
+                              setSavingPlanId(pl.planId);
+                              try {
+                                const { updatedAt: _ignore, ...clean } = draft;
+                                void _ignore;
+                                await upsertSubscriptionPlanAsAdmin(clean);
+                                notify(`Saved ${draft.planName} plan configuration.`, 'success');
+                                await loadAdminData();
+                              } catch (err) {
+                                notify(formatFriendlyError(err), 'error');
+                              } finally {
+                                setSavingPlanId(null);
+                              }
+                            }}
+                            className="w-full rounded-lg bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            {savingPlanId === pl.planId ? 'Saving...' : 'Save plan config'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Global Credit Transactions Audit Table */}
+                  <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                    <div className="px-6 py-4 border-b border-slate-100">
+                      <h2 className="font-display text-base font-bold text-slate-900">
+                        Global subscription credit ledger
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Immutable allowance resets, plan changes, and parent credit grants across all families.
+                      </p>
+                    </div>
+                    {creditTxs.length === 0 ? (
+                      <p className="p-6 text-sm text-slate-500">No subscription credit transactions recorded yet.</p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                          <thead className="bg-slate-50 text-xs text-slate-500">
+                            <tr>
+                              <th className="px-4 py-3 font-medium">Type</th>
+                              <th className="px-4 py-3 font-medium">Plan</th>
+                              <th className="px-4 py-3 font-medium">Note</th>
+                              <th className="px-4 py-3 font-medium text-right">Amount</th>
+                              <th className="px-4 py-3 font-medium text-right">Balance after</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {creditTxs.map((tx) => (
+                              <tr key={tx.txId}>
+                                <td className="px-4 py-3 text-xs text-slate-600">{tx.type.replaceAll('_', ' ')}</td>
+                                <td className="px-4 py-3 font-mono text-xs text-slate-700">{tx.planId}</td>
+                                <td className="px-4 py-3 text-slate-900 text-xs">{tx.note}</td>
+                                <td
+                                  className={`px-4 py-3 text-right font-mono font-semibold tabular-nums ${
+                                    tx.amount >= 0 ? 'text-teal-700' : 'text-rose-700'
+                                  }`}
+                                >
+                                  {tx.amount >= 0 ? `+${tx.amount}` : tx.amount}
+                                </td>
+                                <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700">
+                                  {tx.balanceAfter}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
                 </div>
               )}
 

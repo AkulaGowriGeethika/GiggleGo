@@ -20,6 +20,8 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.gigglego.core.data.GiggleGoRepository
 import com.gigglego.core.notifications.DeepLinkRouter
 import com.gigglego.core.notifications.NotificationChannels
+import com.gigglego.kids.screentime.ScreenTimeMonitorService
+import com.gigglego.kids.screentime.UsageMonitorEngine
 import com.gigglego.kids.ui.KidsAppRoot
 
 class MainActivity : ComponentActivity() {
@@ -49,6 +51,9 @@ class MainActivity : ComponentActivity() {
                         if (!granted) {
                             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
+                    }
+                    if (UsageMonitorEngine.hasUsageAccess(this@MainActivity)) {
+                        runCatching { ScreenTimeMonitorService.start(this@MainActivity) }
                     }
                 }
 

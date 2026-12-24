@@ -4,12 +4,14 @@ import com.gigglego.core.model.AssignedTask
 import com.gigglego.core.model.ChildLink
 import com.gigglego.core.model.ChildProfile
 import com.gigglego.core.model.GiftOrder
+import com.gigglego.core.model.InterruptionEvent
 import com.gigglego.core.model.Mission
 import com.gigglego.core.model.NotificationItem
 import com.gigglego.core.model.NotificationPrefs
 import com.gigglego.core.model.Product
 import com.gigglego.core.model.RestrictionPolicy
 import com.gigglego.core.model.TaskSubmission
+import com.gigglego.core.model.UsageLog
 import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -25,6 +27,9 @@ import java.util.UUID
 /**
  * Shared Firestore + FCM repository used by both GiggleGo Kids and GiggleGo Parent.
  * Uses the exact same database ID and security-rules schema as the web apps.
+ *
+ * Role separation is enforced BOTH here (rejecting cross-app logins immediately)
+ * AND strictly in Firestore Security Rules on the backend.
  */
 class GiggleGoRepository(
     databaseId: String,
@@ -35,18 +40,75 @@ class GiggleGoRepository(
 
     val currentUid: String? get() = auth.currentUser?.uid
     val currentEmail: String? get() = auth.currentUser?.email
+    val isEmailVerified: Boolean get() = auth.currentUser?.isEmailVerified == true
 
     suspend fun signInEmailPassword(email: String, password: String) {
         auth.signInWithEmailAndPassword(email.trim(), password).await()
-        ensureUserDocument()
-        registerCurrentFcmToken()
+        val user = auth.currentUser ?: error("Authentication failed.")
+        // Reload to ensure latest emailVerified claim
+        runCatching { user.reload().await() }
+
+        // Enforce strict separate-app role boundary
+        val existingRole = fetchUserRole(user.uid)
+        if (existingRole != null && existingRole != appRole) {
+            auth.signOut()
+            val message = if (appRole == "CHILD") {
+                "This account belongs to a Parent or Admin. Please use the GiggleGo Parent app instead."
+            } else {
+                "This account belongs to a Child profile. Please use the GiggleGo Kids app instead."
+            }
+            throw IllegalAccessException(message)
+        }
+
+        if (user.isEmailVerified) {
+            ensureUserDocument()
+            registerCurrentFcmToken()
+        }
     }
 
     suspend fun registerParentAccount(email: String, password: String, displayName: String) {
+        require(appRole == "PARENT") { "Account registration is restricted to GiggleGo Parent." }
+        require(password.length >= 8) { "Password must be at least 8 characters." }
         auth.createUserWithEmailAndPassword(email.trim(), password).await()
-        ensureUserDocument(displayName)
-        registerCurrentFcmToken()
+        val user = auth.currentUser ?: error("Account creation failed.")
+        runCatching {
+            user.sendEmailVerification().await()
+        }
+        // Only write role doc once email is verified (enforced by firestore.rules)
+        if (user.isEmailVerified) {
+            ensureUserDocument(displayName)
+            registerCurrentFcmToken()
+        }
     }
+
+    suspend fun sendPasswordResetEmail(email: String) {
+        val cleaned = email.trim()
+        require(cleaned.contains("@")) { "Enter a valid email address." }
+        auth.sendPasswordResetEmail(cleaned).await()
+    }
+
+    suspend fun resendEmailVerification() {
+        val user = auth.currentUser ?: error("Sign in first to verify your email.")
+        user.sendEmailVerification().await()
+    }
+
+    suspend fun refreshVerificationStatus(): Boolean {
+        val user = auth.currentUser ?: return false
+        user.reload().await()
+        // Force fresh ID token so Firestore rules see email_verified == true
+        user.getIdToken(true).await()
+        if (user.isEmailVerified) {
+            ensureUserDocument()
+            registerCurrentFcmToken()
+        }
+        return user.isEmailVerified
+    }
+
+    private suspend fun fetchUserRole(uid: String): String? =
+        runCatching {
+            val snap = db.document("users/$uid").get().await()
+            if (snap.exists()) snap.getString("role") else null
+        }.getOrNull()
 
     suspend fun signOutAndDeactivateToken() {
         val uid = currentUid
@@ -65,6 +127,7 @@ class GiggleGoRepository(
 
     suspend fun ensureUserDocument(overrideName: String? = null) {
         val user = auth.currentUser ?: return
+        if (!user.isEmailVerified) return
         val ref = db.document("users/${user.uid}")
         val snap = ref.get().await()
         if (!snap.exists()) {
@@ -83,16 +146,19 @@ class GiggleGoRepository(
 
     suspend fun registerCurrentFcmToken(explicitToken: String? = null) {
         val uid = currentUid ?: return
+        if (!isEmailVerified) return
         val token = explicitToken ?: runCatching { FirebaseMessaging.getInstance().token.await() }.getOrNull() ?: return
         val tokenId = tokenDocId(token)
+        val platform = if (appRole == "CHILD") "ANDROID_KIDS" else "ANDROID_PARENT"
         val payload = mapOf(
             "tokenId" to tokenId,
             "uid" to uid,
             "token" to token,
             "role" to appRole,
-            "platform" to "ANDROID",
+            "platform" to platform,
             "appId" to if (appRole == "CHILD") "com.gigglego.kids" else "com.gigglego.parent",
             "active" to true,
+            "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
         runCatching {
@@ -168,6 +234,137 @@ class GiggleGoRepository(
             ),
         ).await()
         return code
+    }
+
+    // --- Device Permission Telemetry, Usage & Active Interruption Events ---
+
+    suspend fun reportDevicePermissionState(
+        parentId: String,
+        childId: String,
+        usageAccessGranted: Boolean,
+        overlayPermissionGranted: Boolean,
+        deviceOwnerEnrolled: Boolean,
+    ) {
+        runCatching {
+            db.document("families/$parentId/children/$childId").update(
+                mapOf(
+                    "usageAccessGranted" to usageAccessGranted,
+                    "overlayPermissionGranted" to overlayPermissionGranted,
+                    "deviceOwnerEnrolled" to deviceOwnerEnrolled,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        }
+    }
+
+    suspend fun syncDailyUsageLog(
+        parentId: String,
+        childId: String,
+        entertainmentMinutes: Int,
+        educationalMinutes: Int = 0,
+        offlineMissionMinutes: Int = 0,
+    ) {
+        val dateKey = LocalDate.now().toString()
+        val ent = entertainmentMinutes.coerceIn(0, 1440)
+        val edu = educationalMinutes.coerceIn(0, 1440)
+        val total = (ent + edu).coerceIn(0, 1440)
+        runCatching {
+            db.document("families/$parentId/children/$childId/usageLogs/$dateKey").set(
+                mapOf(
+                    "dateKey" to dateKey,
+                    "totalMinutes" to total,
+                    "educationalMinutes" to edu,
+                    "entertainmentMinutes" to ent,
+                    "offlineMissionMinutes" to offlineMissionMinutes.coerceIn(0, 1440),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        }
+    }
+
+    suspend fun listUsageLogs(parentId: String, childId: String): List<UsageLog> =
+        db.collection("families/$parentId/children/$childId/usageLogs")
+            .orderBy("dateKey", Query.Direction.DESCENDING)
+            .limit(14)
+            .get().await()
+            .documents.mapNotNull { it.toObject(UsageLog::class.java) }
+
+    suspend fun recordInterruptionEvent(
+        parentId: String,
+        childId: String,
+        packageName: String,
+        appLabel: String,
+        reason: String,
+        mode: String,
+        actionTaken: String,
+        minutesUsed: Int,
+        cooldownUntilMs: Long,
+    ): String {
+        val eventId = "int_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        runCatching {
+            db.document("families/$parentId/children/$childId/interruptionEvents/$eventId").set(
+                mapOf(
+                    "eventId" to eventId,
+                    "parentId" to parentId,
+                    "childId" to childId,
+                    "packageName" to packageName.take(120),
+                    "appLabel" to appLabel.take(80),
+                    "reason" to reason,
+                    "mode" to mode,
+                    "actionTaken" to actionTaken,
+                    "minutesUsed" to minutesUsed.coerceIn(0, 1440),
+                    "cooldownUntilMs" to cooldownUntilMs.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        }
+        return eventId
+    }
+
+    suspend fun updateInterruptionAction(
+        parentId: String,
+        childId: String,
+        eventId: String,
+        actionTaken: String,
+    ) {
+        if (eventId.isBlank()) return
+        runCatching {
+            db.document("families/$parentId/children/$childId/interruptionEvents/$eventId")
+                .update("actionTaken", actionTaken)
+                .await()
+        }
+    }
+
+    suspend fun listInterruptionEvents(parentId: String, childId: String): List<InterruptionEvent> =
+        db.collection("families/$parentId/children/$childId/interruptionEvents")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(40)
+            .get().await()
+            .documents.mapNotNull { it.toObject(InterruptionEvent::class.java) }
+
+    suspend fun sendAskParentBreakRequest(
+        parentId: String,
+        childName: String,
+        appLabel: String,
+        reason: String,
+    ) {
+        val notifId = "ntf_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        runCatching {
+            db.document("families/$parentId/notifications/$notifId").set(
+                mapOf(
+                    "notificationId" to notifId,
+                    "parentId" to parentId,
+                    "title" to "$childName asked about screen time",
+                    "body" to "Triggered on $appLabel ($reason). Open Screen Time to adjust or grant a break exception.",
+                    "lockScreenSummary" to "Your child sent a screen-time check-in.",
+                    "deepLink" to "gigglego://parent/screentime",
+                    "eventKey" to "ask_${notifId}",
+                    "kind" to "SCREEN_TIME",
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        }
     }
 
     // --- Missions, Catalog, Submissions & Orders ---
@@ -368,6 +565,52 @@ class GiggleGoRepository(
     suspend fun getPolicy(parentId: String, childId: String): RestrictionPolicy? =
         db.document("families/$parentId/children/$childId/policies/current").get().await()
             .toObject(RestrictionPolicy::class.java)
+
+    suspend fun saveRestrictionPolicy(
+        parentId: String,
+        childId: String,
+        policy: RestrictionPolicy,
+    ) {
+        val policyRef = db.document("families/$parentId/children/$childId/policies/current")
+        val childRef = db.document("families/$parentId/children/$childId")
+        val nextVersion = (policy.policyVersion.coerceAtLeast(1L)) + 1L
+        val batch = db.batch()
+        batch.set(
+            policyRef,
+            mapOf(
+                "dailyScreenLimitMins" to policy.dailyScreenLimitMins.coerceIn(15, 480),
+                "continuousUsageLimitMins" to policy.continuousUsageLimitMins.coerceIn(5, 180),
+                "breakIntervalMins" to policy.breakIntervalMins.coerceIn(5, 60),
+                "cooldownMins" to policy.cooldownMins.coerceIn(5, 120),
+                "permittedStart" to policy.permittedStart.take(5),
+                "permittedEnd" to policy.permittedEnd.take(5),
+                "bedtimeStart" to policy.bedtimeStart.take(5),
+                "bedtimeEnd" to policy.bedtimeEnd.take(5),
+                "studyScheduleEnabled" to policy.studyScheduleEnabled,
+                "studyStart" to policy.studyStart.take(5),
+                "studyEnd" to policy.studyEnd.take(5),
+                "allowedApps" to policy.allowedApps.take(20),
+                "restrictedApps" to policy.restrictedApps.take(20),
+                "monitoredPackages" to policy.monitoredPackages.take(30),
+                "overlayInterruptionEnabled" to policy.overlayInterruptionEnabled,
+                "deviceOwnerSuspendEnabled" to policy.deviceOwnerSuspendEnabled,
+                "emergencyExceptionActive" to policy.emergencyExceptionActive,
+                "paused" to policy.paused,
+                "policyVersion" to nextVersion,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+        )
+        batch.update(
+            childRef,
+            mapOf(
+                "dailyScreenLimitMins" to policy.dailyScreenLimitMins.coerceIn(15, 480),
+                "paused" to policy.paused,
+                "pauseReason" to if (policy.paused) "Paused by parent" else "",
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+        )
+        batch.commit().await()
+    }
 
     suspend fun setDevicePaused(parentId: String, childId: String, paused: Boolean) {
         val policyRef = db.document("families/$parentId/children/$childId/policies/current")

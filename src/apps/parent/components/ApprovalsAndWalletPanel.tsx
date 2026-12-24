@@ -1,10 +1,20 @@
 import { FormEvent, useState } from 'react';
-import { Check, Coins, Eye, Gift, Trash2, X } from 'lucide-react';
-import { ChildProfile, GiftOrder, ProofPhoto, TaskSubmission, WalletLedgerEntry } from '../../../types/gigglego';
+import { Check, Coins, CreditCard, Eye, Gift, Ticket, Trash2, X } from 'lucide-react';
+import { computeMonthlyCoinUsage } from '../../../lib/gigglegoService';
+import {
+  ChildProfile,
+  GiftOrder,
+  ProofPhoto,
+  REWARD_TYPE_LABELS,
+  Subscription,
+  TaskSubmission,
+  WalletLedgerEntry,
+} from '../../../types/gigglego';
 
 interface ApprovalsAndWalletPanelProps {
   mode: 'approvals' | 'wallet';
   child: ChildProfile;
+  subscription?: Subscription | null;
   submissions: TaskSubmission[];
   ledger: WalletLedgerEntry[];
   orders: GiftOrder[];
@@ -12,12 +22,14 @@ interface ApprovalsAndWalletPanelProps {
   onDeleteProofPhoto: (submissionId: string) => Promise<void>;
   onReviewSubmission: (submissionId: string, decision: 'APPROVED' | 'REJECTED', feedback: string) => Promise<void>;
   onAwardBonus: (amount: number, note: string) => Promise<void>;
+  onGrantAllowance?: (amount: number, note: string) => Promise<void>;
   onReviewOrder: (orderId: string, decision: 'PARENT_APPROVED' | 'PARENT_REJECTED', note: string) => Promise<void>;
 }
 
 export function ApprovalsAndWalletPanel({
   mode,
   child,
+  subscription,
   submissions,
   ledger,
   orders,
@@ -25,6 +37,7 @@ export function ApprovalsAndWalletPanel({
   onDeleteProofPhoto,
   onReviewSubmission,
   onAwardBonus,
+  onGrantAllowance,
   onReviewOrder,
 }: ApprovalsAndWalletPanelProps) {
   const [feedbackMap, setFeedbackMap] = useState<Record<string, string>>({});
@@ -36,9 +49,20 @@ export function ApprovalsAndWalletPanel({
   const [bonusNote, setBonusNote] = useState('');
   const [awarding, setAwarding] = useState(false);
 
+  const [allowanceAmount, setAllowanceAmount] = useState(25);
+  const [allowanceNote, setAllowanceNote] = useState('');
+  const [grantingAllowance, setGrantingAllowance] = useState(false);
+
   const pendingSubs = submissions.filter((s) => s.status === 'PENDING');
   const historySubs = submissions.filter((s) => s.status !== 'PENDING');
   const childOrders = orders.filter((o) => o.childId === child.childId);
+
+  const { earnedThisCycle, redeemedThisCycle } = computeMonthlyCoinUsage(ledger, subscription?.cycleStartDate);
+  const earningLimit = subscription?.monthlyEarningLimit ?? 0;
+  const redemptionLimit = subscription?.monthlyRedemptionLimit ?? 0;
+  const allowanceTotal = subscription?.monthlyCoinAllowance ?? 0;
+  const allowanceRemaining = subscription?.allowanceRemaining ?? allowanceTotal;
+  const allowanceUsed = subscription?.allowanceUsed ?? 0;
 
   const handleOpenPhoto = async (submissionId: string) => {
     setLoadingPhotoId(submissionId);
@@ -60,6 +84,18 @@ export function ApprovalsAndWalletPanel({
       setBonusNote('');
     } finally {
       setAwarding(false);
+    }
+  };
+
+  const handleGrantAllowanceSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onGrantAllowance) return;
+    setGrantingAllowance(true);
+    try {
+      await onGrantAllowance(allowanceAmount, allowanceNote);
+      setAllowanceNote('');
+    } finally {
+      setGrantingAllowance(false);
     }
   };
 
@@ -234,6 +270,95 @@ export function ApprovalsAndWalletPanel({
 
   return (
     <div className="space-y-6">
+      {/* SEPARATE WALLETS OVERVIEW (Never mix subscription allowance & earned coins) */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-xs font-semibold text-amber-800">Wallet 1 · Earned GiggleCoins</p>
+              <p className="font-display text-3xl font-extrabold text-amber-950 tabular-nums mt-0.5">
+                {child.coinBalance}
+              </p>
+            </div>
+            <Coins className="h-7 w-7 text-amber-600" />
+          </div>
+          <p className="text-xs text-amber-900/80 tabular-nums">
+            Earned from approved tasks & bonuses · Total redeemed: <strong>{child.redeemedCoins}</strong>
+          </p>
+          {earningLimit > 0 && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] font-medium text-amber-900 tabular-nums">
+                <span>Monthly earning limit</span>
+                <span>
+                  {earnedThisCycle} / {earningLimit}
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-amber-200/70">
+                <div
+                  className="h-full bg-amber-600 transition-all"
+                  style={{ width: `${Math.min(100, Math.round((earnedThisCycle / earningLimit) * 100))}%` }}
+                />
+              </div>
+            </div>
+          )}
+          {redemptionLimit > 0 && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] font-medium text-amber-900 tabular-nums">
+                <span>Monthly redemption limit</span>
+                <span>
+                  {redeemedThisCycle} / {redemptionLimit}
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-amber-200/70">
+                <div
+                  className="h-full bg-teal-600 transition-all"
+                  style={{ width: `${Math.min(100, Math.round((redeemedThisCycle / redemptionLimit) * 100))}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-2xl border border-teal-200 bg-teal-50/60 p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-xs font-semibold text-teal-800">
+                Wallet 2 · Subscription Reward Allowance
+              </p>
+              <p className="font-display text-3xl font-extrabold text-teal-950 tabular-nums mt-0.5">
+                {allowanceRemaining}
+                <span className="text-sm font-semibold text-teal-700 ml-1.5">/ {allowanceTotal} left</span>
+              </p>
+            </div>
+            <CreditCard className="h-7 w-7 text-teal-700" />
+          </div>
+          <p className="text-xs text-teal-900/80 tabular-nums">
+            Plan: <strong>{subscription?.planName ?? 'Explorer Free'}</strong> · Used this cycle:{' '}
+            <strong>{allowanceUsed}</strong> · Non-cash, resets monthly
+          </p>
+          {allowanceTotal > 0 && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] font-medium text-teal-900 tabular-nums">
+                <span>Allowance remaining</span>
+                <span>{Math.round((allowanceRemaining / allowanceTotal) * 100)}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-teal-200/70">
+                <div
+                  className="h-full bg-teal-700 transition-all"
+                  style={{ width: `${Math.min(100, Math.round((allowanceRemaining / allowanceTotal) * 100))}%` }}
+                />
+              </div>
+            </div>
+          )}
+          <p className="text-[11px] text-teal-800">
+            {subscription?.cycleEndDate
+              ? `Current cycle resets after ${subscription.cycleEndDate}.`
+              : 'Select Family Plus or Family Pro in Subscription to unlock monthly allowance credits.'}
+          </p>
+        </div>
+      </div>
+
+      {/* ORDERS + DUAL CREDIT FORMS */}
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
           <h2 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
@@ -245,14 +370,24 @@ export function ApprovalsAndWalletPanel({
             <div className="divide-y divide-slate-100">
               {childOrders.map((ord) => (
                 <div key={ord.orderId} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
+                  <div className="space-y-0.5">
                     <p className="text-sm font-semibold text-slate-900">{ord.productName}</p>
                     <p className="text-xs text-slate-500 tabular-nums">
-                      {ord.priceCoins} coins · Status: {ord.status.replaceAll('_', ' ')}
+                      {ord.priceCoins} coins
+                      {ord.rewardType ? ` · ${REWARD_TYPE_LABELS[ord.rewardType]}` : ''}
+                      {' · '}Status: {ord.status.replaceAll('_', ' ')}
                     </p>
                     {ord.trackingNumber && (
                       <p className="text-xs text-teal-800 mt-1 font-mono">
                         {ord.courierName}: {ord.trackingNumber}
+                      </p>
+                    )}
+                    {(ord.bookingRef || ord.voucherCode) && (
+                      <p className="text-xs text-indigo-800 mt-1 font-mono flex items-center gap-1.5">
+                        <Ticket className="h-3.5 w-3.5" />
+                        {ord.bookingRef ? `Ref: ${ord.bookingRef}` : ''}
+                        {ord.bookingRef && ord.voucherCode ? ' · ' : ''}
+                        {ord.voucherCode ? `Voucher: ${ord.voucherCode}` : ''}
                       </p>
                     )}
                   </div>
@@ -296,50 +431,96 @@ export function ApprovalsAndWalletPanel({
           )}
         </div>
 
-        <form onSubmit={handleAwardSubmit} className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg font-bold text-slate-900">Award bonus coins</h2>
-            <Coins className="h-5 w-5 text-amber-600" />
-          </div>
-          <p className="text-xs text-slate-500">
-            Balance: <span className="font-semibold text-slate-900 tabular-nums">{child.coinBalance}</span> · Redeemed:{' '}
-            <span className="font-semibold text-slate-900 tabular-nums">{child.redeemedCoins}</span>
-          </p>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Bonus amount (5–500)</label>
-            <input
-              type="number"
-              min={5}
-              max={500}
-              value={bonusAmount}
-              onChange={(e) => setBonusAmount(Number(e.target.value))}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Reason note</label>
-            <input
-              type="text"
-              maxLength={200}
-              value={bonusNote}
-              onChange={(e) => setBonusNote(e.target.value)}
-              placeholder="Great kindness today!"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={awarding}
-            className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {awarding ? 'Crediting...' : `Award +${bonusAmount} GiggleCoins`}
-          </button>
-        </form>
+        <div className="lg:col-span-5 space-y-5">
+          {/* Form A: Grant from Subscription Reward Allowance */}
+          {onGrantAllowance && (
+            <form
+              onSubmit={handleGrantAllowanceSubmit}
+              className="rounded-2xl border border-teal-200 bg-white p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  Grant from plan allowance
+                </h3>
+                <span className="font-mono text-xs font-semibold text-teal-700 tabular-nums">
+                  {allowanceRemaining} avail.
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Debits your monthly subscription credit wallet and posts separately as a SUBSCRIPTION ALLOWANCE entry.
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="number"
+                  min={5}
+                  max={500}
+                  value={allowanceAmount}
+                  onChange={(e) => setAllowanceAmount(Number(e.target.value))}
+                  className="col-span-1 rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums"
+                />
+                <input
+                  type="text"
+                  maxLength={180}
+                  value={allowanceNote}
+                  onChange={(e) => setAllowanceNote(e.target.value)}
+                  placeholder="Note (e.g. Monthly boost)"
+                  className="col-span-2 rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={grantingAllowance || allowanceRemaining < 5}
+                className="w-full rounded-xl bg-teal-700 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-45"
+              >
+                {grantingAllowance
+                  ? 'Transferring...'
+                  : allowanceRemaining < 5
+                    ? 'No plan allowance remaining'
+                    : `Grant ${allowanceAmount} allowance credits`}
+              </button>
+            </form>
+          )}
+
+          {/* Form B: Direct Parent Encouragement Bonus */}
+          <form onSubmit={handleAwardSubmit} className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-slate-900">Award earned bonus coins</h3>
+              <Coins className="h-4 w-4 text-amber-600" />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <input
+                type="number"
+                min={5}
+                max={500}
+                value={bonusAmount}
+                onChange={(e) => setBonusAmount(Number(e.target.value))}
+                className="col-span-1 rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums"
+              />
+              <input
+                type="text"
+                maxLength={200}
+                value={bonusNote}
+                onChange={(e) => setBonusNote(e.target.value)}
+                placeholder="Reason (e.g. Great kindness)"
+                className="col-span-2 rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={awarding}
+              className="w-full rounded-xl bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {awarding ? 'Crediting...' : `Award +${bonusAmount} bonus coins`}
+            </button>
+          </form>
+        </div>
       </div>
 
       <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-100">
-          <h2 className="font-display text-base font-bold text-slate-900">Immutable wallet ledger</h2>
+          <h2 className="font-display text-base font-bold text-slate-900">
+            Child GiggleCoins ledger (immutable)
+          </h2>
         </div>
         {ledger.length === 0 ? (
           <p className="p-6 text-sm text-slate-500">No wallet transactions yet.</p>

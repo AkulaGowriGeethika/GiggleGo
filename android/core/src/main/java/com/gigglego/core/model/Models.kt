@@ -43,6 +43,9 @@ data class ChildProfile(
     val pauseReason: String = "",
     val pairedChildUid: String = "",
     val managementMode: String = "UNMANAGED_MONITORING",
+    val usageAccessGranted: Boolean = false,
+    val overlayPermissionGranted: Boolean = false,
+    val deviceOwnerEnrolled: Boolean = false,
     val deviceName: String = "Android Phone",
 ) {
     val resolvedAgeGroup: AgeGroup get() = AgeGroup.fromWire(ageGroup)
@@ -127,13 +130,57 @@ data class GiftOrder(
 
 data class RestrictionPolicy(
     val dailyScreenLimitMins: Int = 90,
+    val continuousUsageLimitMins: Int = 25,
+    val breakIntervalMins: Int = 15,
+    val cooldownMins: Int = 15,
+    val permittedStart: String = "07:00",
+    val permittedEnd: String = "21:00",
     val bedtimeStart: String = "21:00",
     val bedtimeEnd: String = "07:00",
     val studyScheduleEnabled: Boolean = true,
     val studyStart: String = "16:00",
     val studyEnd: String = "18:00",
+    val allowedApps: List<String> = emptyList(),
+    val restrictedApps: List<String> = emptyList(),
+    val monitoredPackages: List<String> = listOf(
+        "com.instagram.android",
+        "com.google.android.youtube",
+        "com.zhiliaoapp.musically",
+    ),
+    val overlayInterruptionEnabled: Boolean = true,
+    val deviceOwnerSuspendEnabled: Boolean = false,
+    val emergencyExceptionActive: Boolean = true,
     val paused: Boolean = false,
     val policyVersion: Long = 1,
+)
+
+data class UsageLog(
+    val dateKey: String = "",
+    val totalMinutes: Int = 0,
+    val educationalMinutes: Int = 0,
+    val entertainmentMinutes: Int = 0,
+    val offlineMissionMinutes: Int = 0,
+    val updatedAt: Timestamp? = null,
+)
+
+data class InterruptionEvent(
+    val eventId: String = "",
+    val parentId: String = "",
+    val childId: String = "",
+    val packageName: String = "",
+    val appLabel: String = "",
+    val reason: String = "CONTINUOUS_LIMIT", // DAILY_LIMIT | CONTINUOUS_LIMIT | OUTSIDE_PERMITTED_HOURS | BEDTIME | STUDY_TIME | MANUAL_PAUSE
+    val mode: String = "OVERLAY", // OVERLAY | DEVICE_OWNER_SUSPEND | NOTIFICATION_FALLBACK
+    val actionTaken: String = "PENDING", // PENDING | START_MISSION | TAKE_BREAK | PLAY_OUTSIDE | ASK_PARENT | DISMISSED | SUSPENDED
+    val minutesUsed: Int = 0,
+    val cooldownUntilMs: Long = 0L,
+    val createdAt: Timestamp? = null,
+)
+
+data class RecreationalAppPreset(
+    val packageName: String,
+    val label: String,
+    val category: String,
 )
 
 data class NotificationItem(

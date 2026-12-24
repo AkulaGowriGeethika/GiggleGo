@@ -87,6 +87,17 @@ adb install -r android/app-parent/build/outputs/apk/release/app-parent-release.a
 
 On Android 13+ (API 33+), both apps prompt for `POST_NOTIFICATIONS` permission on first launch. If denied, the apps remain fully functional and users can read all alerts inside the in-app notification centre.
 
-## 6. Device Control Honesty Note
+## 6. Device Control Honesty & Optional Device Owner Enrollment
 
-Standard Android installs cannot forcibly block other apps or prevent uninstallation. Non-bypassable OS-level app blocking requires provisioning a factory-reset Android device with an Android Enterprise Device Policy Controller (DPC) in **Device Owner** mode.
+Standard Android installs cannot forcibly block other apps or prevent uninstallation. On ordinary phones, GiggleGo Kids honestly uses **Usage Access** (duration & package name only—zero accessibility scraping, zero video/chat/screen capture) plus explicit **Overlay permission** (`SYSTEM_ALERT_WINDOW`) to display an interactive, age-adaptive break screen, falling back to notifications when overlay permission is denied.
+
+Non-bypassable OS-level app suspension (`DevicePolicyManager.setPackagesSuspended()`) requires provisioning a factory-reset Android device with no Google account added yet:
+
+```bash
+adb shell dpm set-device-owner com.gigglego.kids/.screentime.GiggleGoDeviceAdminReceiver
+```
+
+Emergency dialers, launchers, TalkBack/accessibility services, and essential system screens are always exempted in code.
+
+See [`REAL_DEVICE_QA_CHECKLIST.md`](./REAL_DEVICE_QA_CHECKLIST.md) for the mandatory physical-device testing checklist before release.
+
