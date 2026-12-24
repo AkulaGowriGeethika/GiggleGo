@@ -1,0 +1,760 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Primitive helpers ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPairingCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 8 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'a.geethika1507@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isParent(parentId) {
+      return isVerified() && request.auth.uid == parentId;
+    }
+
+    function hasChildLink() {
+      return isSignedIn() && exists(/databases/$(database)/documents/childLinks/$(request.auth.uid));
+    }
+
+    function getChildLink() {
+      return get(/databases/$(database)/documents/childLinks/$(request.auth.uid)).data;
+    }
+
+    function isLinkedChild(parentId, childId) {
+      return isVerified() &&
+        hasChildLink() &&
+        getChildLink().parentId == parentId &&
+        getChildLink().childId == childId;
+    }
+
+    // ---- Validation blueprints ----
+    function isValidUserAccount(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.uid == uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.role in ['PARENT', 'CHILD', 'ADMIN'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateContact(data) {
+      return data.keys().hasAll(['email']) &&
+        data.keys().hasOnly(['email', 'phone', 'consentAcceptedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('consentAcceptedAt' in data) || data.consentAcceptedAt is timestamp);
+    }
+
+    function isValidPairing(data, code) {
+      return data.keys().hasAll(['code', 'parentId', 'childId', 'childName', 'used', 'usedByChildUid', 'expiresAt', 'createdAt']) &&
+        data.keys().hasOnly(['code', 'parentId', 'childId', 'childName', 'used', 'usedByChildUid', 'expiresAt', 'createdAt']) &&
+        data.code == code &&
+        isValidId(data.parentId) &&
+        isValidId(data.childId) &&
+        data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 60 &&
+        data.used is bool &&
+        data.usedByChildUid is string && data.usedByChildUid.size() <= 128 &&
+        data.expiresAt is timestamp &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidChildLink(data, childUid) {
+      return data.keys().hasAll(['childUid', 'parentId', 'childId', 'pairingCode', 'pairedAt']) &&
+        data.keys().hasOnly(['childUid', 'parentId', 'childId', 'pairingCode', 'pairedAt']) &&
+        data.childUid == childUid &&
+        isValidId(data.parentId) &&
+        isValidId(data.childId) &&
+        isValidPairingCode(data.pairingCode) &&
+        data.pairedAt is timestamp;
+    }
+
+    function isValidChildProfile(data, parentId, childId) {
+      return data.keys().hasAll([
+          'childId', 'parentId', 'name', 'age', 'ageGroup', 'avatarKey',
+          'interests', 'pairedChildUid', 'deviceName', 'managementMode',
+          'usageAccessGranted', 'consentGranted', 'coinBalance', 'pendingCoins',
+          'redeemedCoins', 'streakDays', 'xpPoints', 'dailyScreenLimitMins',
+          'paused', 'pauseReason', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'childId', 'parentId', 'name', 'age', 'ageGroup', 'avatarKey',
+          'interests', 'pairedChildUid', 'deviceName', 'managementMode',
+          'usageAccessGranted', 'consentGranted', 'coinBalance', 'pendingCoins',
+          'redeemedCoins', 'streakDays', 'xpPoints', 'dailyScreenLimitMins',
+          'paused', 'pauseReason', 'createdAt', 'updatedAt'
+        ]) &&
+        data.childId == childId &&
+        data.parentId == parentId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.age is int && data.age >= 4 && data.age <= 14 &&
+        data.ageGroup in ['LITTLE_EXPLORERS', 'ADVENTURE_SEEKERS', 'CHALLENGE_MASTERS'] &&
+        data.avatarKey is string && data.avatarKey.size() >= 1 && data.avatarKey.size() <= 40 &&
+        data.interests is list && data.interests.size() <= 8 &&
+        (data.interests.size() == 0 || data.interests[0] is string) &&
+        data.pairedChildUid is string && data.pairedChildUid.size() <= 128 &&
+        data.deviceName is string && data.deviceName.size() <= 80 &&
+        data.managementMode in ['UNMANAGED_MONITORING', 'MANAGED_DEVICE_OWNER'] &&
+        data.usageAccessGranted is bool &&
+        data.consentGranted is bool &&
+        data.coinBalance is int && data.coinBalance >= 0 &&
+        data.pendingCoins is int && data.pendingCoins >= 0 &&
+        data.redeemedCoins is int && data.redeemedCoins >= 0 &&
+        data.streakDays is int && data.streakDays >= 0 &&
+        data.xpPoints is int && data.xpPoints >= 0 &&
+        data.dailyScreenLimitMins is int && data.dailyScreenLimitMins >= 15 && data.dailyScreenLimitMins <= 480 &&
+        data.paused is bool &&
+        data.pauseReason is string && data.pauseReason.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPolicy(data) {
+      return data.keys().hasAll([
+          'dailyScreenLimitMins', 'bedtimeStart', 'bedtimeEnd',
+          'studyScheduleEnabled', 'studyStart', 'studyEnd',
+          'allowedApps', 'restrictedApps', 'emergencyExceptionActive',
+          'paused', 'policyVersion', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'dailyScreenLimitMins', 'bedtimeStart', 'bedtimeEnd',
+          'studyScheduleEnabled', 'studyStart', 'studyEnd',
+          'allowedApps', 'restrictedApps', 'emergencyExceptionActive',
+          'paused', 'policyVersion', 'updatedAt'
+        ]) &&
+        data.dailyScreenLimitMins is int && data.dailyScreenLimitMins >= 15 && data.dailyScreenLimitMins <= 480 &&
+        data.bedtimeStart is string && data.bedtimeStart.size() <= 5 &&
+        data.bedtimeEnd is string && data.bedtimeEnd.size() <= 5 &&
+        data.studyScheduleEnabled is bool &&
+        data.studyStart is string && data.studyStart.size() <= 5 &&
+        data.studyEnd is string && data.studyEnd.size() <= 5 &&
+        data.allowedApps is list && data.allowedApps.size() <= 20 &&
+        (data.allowedApps.size() == 0 || data.allowedApps[0] is string) &&
+        data.restrictedApps is list && data.restrictedApps.size() <= 20 &&
+        (data.restrictedApps.size() == 0 || data.restrictedApps[0] is string) &&
+        data.emergencyExceptionActive is bool &&
+        data.paused is bool &&
+        data.policyVersion is int && data.policyVersion >= 1 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUsageLog(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'totalMinutes', 'educationalMinutes', 'entertainmentMinutes', 'offlineMissionMinutes', 'updatedAt']) &&
+        data.keys().hasOnly(['dateKey', 'totalMinutes', 'educationalMinutes', 'entertainmentMinutes', 'offlineMissionMinutes', 'updatedAt']) &&
+        data.dateKey == dateKey && dateKey.size() == 10 &&
+        data.totalMinutes is int && data.totalMinutes >= 0 && data.totalMinutes <= 1440 &&
+        data.educationalMinutes is int && data.educationalMinutes >= 0 && data.educationalMinutes <= 1440 &&
+        data.entertainmentMinutes is int && data.entertainmentMinutes >= 0 && data.entertainmentMinutes <= 1440 &&
+        data.offlineMissionMinutes is int && data.offlineMissionMinutes >= 0 && data.offlineMissionMinutes <= 1440 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data, parentId, childId, submissionId) {
+      return data.keys().hasAll([
+          'submissionId', 'parentId', 'childId', 'childName', 'childUid',
+          'missionId', 'missionTitle', 'missionCategory', 'rewardCoins',
+          'proofType', 'proofNote', 'hasPhoto', 'status', 'parentFeedback',
+          'reviewedBy', 'idempotencyKey', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'submissionId', 'parentId', 'childId', 'childName', 'childUid',
+          'missionId', 'missionTitle', 'missionCategory', 'rewardCoins',
+          'proofType', 'proofNote', 'hasPhoto', 'status', 'parentFeedback',
+          'reviewedBy', 'reviewedAt', 'idempotencyKey', 'createdAt', 'updatedAt'
+        ]) &&
+        data.submissionId == submissionId &&
+        data.parentId == parentId &&
+        data.childId == childId &&
+        data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 60 &&
+        data.childUid is string && data.childUid.size() <= 128 &&
+        isValidId(data.missionId) &&
+        data.missionTitle is string && data.missionTitle.size() >= 1 && data.missionTitle.size() <= 100 &&
+        data.missionCategory is string && data.missionCategory.size() >= 1 && data.missionCategory.size() <= 40 &&
+        data.rewardCoins is int && data.rewardCoins >= 1 && data.rewardCoins <= 500 &&
+        data.proofType in ['PHOTO', 'PARENT_CONFIRM', 'REFLECTION'] &&
+        data.proofNote is string && data.proofNote.size() <= 500 &&
+        data.hasPhoto is bool &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        data.parentFeedback is string && data.parentFeedback.size() <= 300 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 4 && data.idempotencyKey.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProofPhoto(data, parentId, childId, submissionId) {
+      return data.keys().hasAll(['submissionId', 'parentId', 'childId', 'childUid', 'mimeType', 'dataUrl', 'createdAt']) &&
+        data.keys().hasOnly(['submissionId', 'parentId', 'childId', 'childUid', 'mimeType', 'dataUrl', 'createdAt']) &&
+        data.submissionId == submissionId &&
+        data.parentId == parentId &&
+        data.childId == childId &&
+        data.childUid is string && data.childUid.size() <= 128 &&
+        data.mimeType in ['image/jpeg', 'image/webp'] &&
+        data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 250000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWalletLedger(data, parentId, childId, entryId) {
+      return data.keys().hasAll(['entryId', 'parentId', 'childId', 'type', 'amount', 'balanceAfter', 'referenceId', 'note', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['entryId', 'parentId', 'childId', 'type', 'amount', 'balanceAfter', 'referenceId', 'note', 'createdBy', 'createdAt']) &&
+        data.entryId == entryId &&
+        data.parentId == parentId &&
+        data.childId == childId &&
+        data.type in ['MISSION_REWARD', 'REDEMPTION_DEBIT', 'REDEMPTION_REFUND', 'PARENT_BONUS', 'SUBSCRIPTION_ALLOWANCE'] &&
+        data.amount is int &&
+        data.balanceAfter is int && data.balanceAfter >= 0 &&
+        data.referenceId is string && data.referenceId.size() <= 128 &&
+        data.note is string && data.note.size() <= 200 &&
+        data.createdBy == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSubscription(data, parentId) {
+      return data.keys().hasAll(['parentId', 'planId', 'planName', 'monthlyPriceUsd', 'monthlyCoinAllowance', 'status', 'billingProviderStatus', 'nextRenewalDate', 'updatedAt']) &&
+        data.keys().hasOnly(['parentId', 'planId', 'planName', 'monthlyPriceUsd', 'monthlyCoinAllowance', 'status', 'billingProviderStatus', 'nextRenewalDate', 'updatedAt']) &&
+        data.parentId == parentId &&
+        data.planId in ['EXPLORER_FREE', 'FAMILY_PLUS', 'FAMILY_PRO'] &&
+        data.planName is string && data.planName.size() <= 60 &&
+        (data.monthlyPriceUsd is int || data.monthlyPriceUsd is float) && data.monthlyPriceUsd >= 0 &&
+        data.monthlyCoinAllowance is int && data.monthlyCoinAllowance >= 0 &&
+        data.status in ['ACTIVE', 'PAUSED', 'CANCELLED'] &&
+        data.billingProviderStatus is string && data.billingProviderStatus.size() <= 60 &&
+        data.nextRenewalDate is string && data.nextRenewalDate.size() <= 20 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, parentId, notificationId) {
+      return data.keys().hasAll(['notificationId', 'parentId', 'title', 'body', 'kind', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['notificationId', 'parentId', 'title', 'body', 'kind', 'read', 'createdAt']) &&
+        data.notificationId == notificationId &&
+        data.parentId == parentId &&
+        data.title is string && data.title.size() <= 100 &&
+        data.body is string && data.body.size() <= 300 &&
+        data.kind in ['SUBMISSION', 'REDEMPTION', 'DEVICE', 'SYSTEM'] &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMission(data, missionId) {
+      return data.keys().hasAll([
+          'missionId', 'title', 'category', 'ageGroups', 'description',
+          'voicePrompt', 'rewardCoins', 'estimatedMinutes', 'proofType',
+          'difficulty', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'missionId', 'title', 'category', 'ageGroups', 'description',
+          'voicePrompt', 'rewardCoins', 'estimatedMinutes', 'proofType',
+          'difficulty', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.missionId == missionId &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+        data.category in ['Reading', 'Creativity', 'Fitness', 'Outdoor play', 'Learning', 'Family activities', 'Nature', 'Personal responsibility'] &&
+        data.ageGroups is list && data.ageGroups.size() >= 1 && data.ageGroups.size() <= 3 &&
+        data.ageGroups[0] is string &&
+        data.description is string && data.description.size() <= 400 &&
+        data.voicePrompt is string && data.voicePrompt.size() <= 240 &&
+        data.rewardCoins is int && data.rewardCoins >= 5 && data.rewardCoins <= 500 &&
+        data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 180 &&
+        data.proofType in ['PHOTO', 'PARENT_CONFIRM', 'REFLECTION'] &&
+        data.difficulty in ['EASY', 'MEDIUM', 'CHALLENGE'] &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll([
+          'productId', 'name', 'description', 'category', 'ageSuitability',
+          'priceCoins', 'stockQuantity', 'reservedQuantity', 'imageUrl',
+          'artworkKey', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'productId', 'name', 'description', 'category', 'ageSuitability',
+          'priceCoins', 'stockQuantity', 'reservedQuantity', 'imageUrl',
+          'artworkKey', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.productId == productId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.description is string && data.description.size() <= 400 &&
+        data.category is string && data.category.size() <= 40 &&
+        data.ageSuitability is list && data.ageSuitability.size() >= 1 && data.ageSuitability.size() <= 3 &&
+        data.ageSuitability[0] is string &&
+        data.priceCoins is int && data.priceCoins >= 10 && data.priceCoins <= 5000 &&
+        data.stockQuantity is int && data.stockQuantity >= 0 &&
+        data.reservedQuantity is int && data.reservedQuantity >= 0 &&
+        data.imageUrl is string && data.imageUrl.size() <= 260 &&
+        data.artworkKey is string && data.artworkKey.size() <= 40 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'parentId', 'childId', 'childName', 'childUid',
+          'productId', 'productName', 'priceCoins', 'status', 'parentNote',
+          'courierName', 'trackingNumber', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'parentId', 'childId', 'childName', 'childUid',
+          'productId', 'productName', 'priceCoins', 'status', 'parentNote',
+          'courierName', 'trackingNumber', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orderId == orderId &&
+        isValidId(data.parentId) &&
+        isValidId(data.childId) &&
+        data.childName is string && data.childName.size() <= 60 &&
+        data.childUid is string && data.childUid.size() <= 128 &&
+        isValidId(data.productId) &&
+        data.productName is string && data.productName.size() <= 100 &&
+        data.priceCoins is int && data.priceCoins >= 10 &&
+        data.status in ['REQUESTED_BY_CHILD', 'PARENT_APPROVED', 'PARENT_REJECTED', 'PACKING', 'DISPATCHED', 'DELIVERED', 'CANCELLED_REFUNDED'] &&
+        data.parentNote is string && data.parentNote.size() <= 240 &&
+        data.courierName is string && data.courierName.size() <= 80 &&
+        data.trackingNumber is string && data.trackingNumber.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['logId', 'actorUid', 'actorRole', 'action', 'targetPath', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['logId', 'actorUid', 'actorRole', 'action', 'targetPath', 'summary', 'createdAt']) &&
+        data.logId == logId &&
+        data.actorUid == request.auth.uid &&
+        data.actorRole in ['CHILD', 'PARENT', 'ADMIN'] &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.targetPath is string && data.targetPath.size() <= 160 &&
+        data.summary is string && data.summary.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSupportTicket(data, ticketId) {
+      return data.keys().hasAll(['ticketId', 'parentId', 'subject', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ticketId', 'parentId', 'subject', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt']) &&
+        data.ticketId == ticketId &&
+        isValidId(data.parentId) &&
+        data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120 &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 600 &&
+        data.status in ['OPEN', 'IN_REVIEW', 'RESOLVED'] &&
+        data.adminReply is string && data.adminReply.size() <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---- Collections ----
+
+    // Users (minimal non-PII role record)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isVerified() &&
+        request.auth.uid == uid &&
+        isValidUserAccount(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().role in ['PARENT', 'CHILD'] ||
+          (incoming().role == 'ADMIN' && isAdmin())
+        );
+      allow update: if isValidId(uid) &&
+        isValidUserAccount(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isVerified() &&
+            request.auth.uid == uid &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+
+      // PII-isolated private contact record
+      match /private/contact {
+        allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+        allow list: if false;
+        allow create, update: if isValidId(uid) && isVerified() && request.auth.uid == uid && isValidPrivateContact(incoming());
+        allow delete: if isAdmin() || (isValidId(uid) && isVerified() && request.auth.uid == uid);
+      }
+    }
+
+    // Authorized Admin Registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Single-use device pairing codes issued by parents
+    match /pairings/{code} {
+      allow get: if isValidPairingCode(code) && isVerified();
+      allow list: if isVerified() && (resource.data.parentId == request.auth.uid || isAdmin());
+      allow create: if isValidPairingCode(code) &&
+        isVerified() &&
+        isValidPairing(incoming(), code) &&
+        incoming().parentId == request.auth.uid &&
+        incoming().used == false &&
+        incoming().usedByChildUid == '' &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/families/$(request.auth.uid)/children/$(incoming().childId));
+      allow update: if isValidPairingCode(code) &&
+        isValidPairing(incoming(), code) &&
+        incoming().code == existing().code &&
+        incoming().parentId == existing().parentId &&
+        incoming().childId == existing().childId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          (
+            isVerified() &&
+            existing().used == false &&
+            incoming().used == true &&
+            incoming().usedByChildUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['used', 'usedByChildUid'])
+          )
+        );
+      allow delete: if isValidPairingCode(code) && isVerified() && (existing().parentId == request.auth.uid || isAdmin());
+    }
+
+    // Authoritative child-to-parent mapping
+    match /childLinks/{childUid} {
+      allow get: if isValidId(childUid) && isVerified() && (
+        request.auth.uid == childUid ||
+        resource.data.parentId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isVerified() && (resource.data.parentId == request.auth.uid || isAdmin());
+      allow create: if isValidId(childUid) &&
+        isVerified() &&
+        request.auth.uid == childUid &&
+        isValidChildLink(incoming(), childUid) &&
+        incoming().pairedAt == request.time &&
+        exists(/databases/$(database)/documents/pairings/$(incoming().pairingCode)) &&
+        get(/databases/$(database)/documents/pairings/$(incoming().pairingCode)).data.used == false &&
+        get(/databases/$(database)/documents/pairings/$(incoming().pairingCode)).data.parentId == incoming().parentId &&
+        get(/databases/$(database)/documents/pairings/$(incoming().pairingCode)).data.childId == incoming().childId &&
+        getAfter(/databases/$(database)/documents/pairings/$(incoming().pairingCode)).data.used == true;
+      allow update: if false;
+      allow delete: if isValidId(childUid) && isVerified() && (existing().parentId == request.auth.uid || isAdmin());
+    }
+
+    // Family scope
+    match /families/{parentId} {
+      // Children
+      match /children/{childId} {
+        allow get: if isValidId(parentId) && isValidId(childId) && (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+        allow list: if isParent(parentId) || isAdmin();
+        allow create: if isValidId(parentId) && isValidId(childId) &&
+          isParent(parentId) &&
+          isValidChildProfile(incoming(), parentId, childId) &&
+          incoming().coinBalance == 0 &&
+          incoming().pendingCoins == 0 &&
+          incoming().redeemedCoins == 0 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(parentId) && isValidId(childId) &&
+          isValidChildProfile(incoming(), parentId, childId) &&
+          incoming().childId == existing().childId &&
+          incoming().parentId == existing().parentId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            isParent(parentId) ||
+            (
+              // Child can ONLY link their own avatar or paired UID (during pairing), never age, coins, or limits
+              isVerified() &&
+              existsAfter(/databases/$(database)/documents/childLinks/$(request.auth.uid)) &&
+              getAfter(/databases/$(database)/documents/childLinks/$(request.auth.uid)).data.parentId == parentId &&
+              getAfter(/databases/$(database)/documents/childLinks/$(request.auth.uid)).data.childId == childId &&
+              incoming().pairedChildUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['pairedChildUid', 'updatedAt'])
+            ) ||
+            (
+              isLinkedChild(parentId, childId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['avatarKey', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(parentId) && isValidId(childId) && (isParent(parentId) || isAdmin());
+
+        // Remote Device Policies (Parent writes, child reads only)
+        match /policies/current {
+          allow get: if isValidId(parentId) && isValidId(childId) && (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+          allow list: if false;
+          allow create, update: if isValidId(parentId) && isValidId(childId) &&
+            isParent(parentId) &&
+            isValidPolicy(incoming()) &&
+            incoming().updatedAt == request.time;
+          allow delete: if isParent(parentId) || isAdmin();
+        }
+
+        // Screen-time & offline usage logs
+        match /usageLogs/{dateKey} {
+          allow get: if isValidId(parentId) && isValidId(childId) && (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+          allow list: if isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin();
+          allow create, update: if isValidId(parentId) && isValidId(childId) &&
+            (isParent(parentId) || isAdmin()) &&
+            isValidUsageLog(incoming(), dateKey) &&
+            incoming().updatedAt == request.time;
+          allow delete: if isParent(parentId) || isAdmin();
+        }
+
+        // Task Submissions (Child creates PENDING only; ONLY parent approves/rejects)
+        match /submissions/{submissionId} {
+          allow get: if isValidId(parentId) && isValidId(childId) && isValidId(submissionId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+          allow list: if isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin();
+          allow create: if isValidId(parentId) && isValidId(childId) && isValidId(submissionId) &&
+            isValidSubmission(incoming(), parentId, childId, submissionId) &&
+            incoming().status == 'PENDING' &&
+            incoming().parentFeedback == '' &&
+            incoming().reviewedBy == '' &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            (
+              (isLinkedChild(parentId, childId) && incoming().childUid == request.auth.uid) ||
+              isParent(parentId)
+            );
+          allow update: if isValidId(parentId) && isValidId(childId) && isValidId(submissionId) &&
+            isValidSubmission(incoming(), parentId, childId, submissionId) &&
+            incoming().submissionId == existing().submissionId &&
+            incoming().parentId == existing().parentId &&
+            incoming().childId == existing().childId &&
+            incoming().missionId == existing().missionId &&
+            incoming().rewardCoins == existing().rewardCoins &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            (
+              isAdmin() ||
+              (
+                isParent(parentId) &&
+                existing().status == 'PENDING' &&
+                incoming().status in ['APPROVED', 'REJECTED'] &&
+                incoming().reviewedBy == request.auth.uid &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'parentFeedback', 'reviewedBy', 'reviewedAt', 'updatedAt'])
+              )
+            );
+          allow delete: if isParent(parentId) || isAdmin();
+        }
+
+        // Private Proof Photographs (strictly restricted to linked parent, submitting child, or admin)
+        match /proofs/{submissionId} {
+          allow get: if isValidId(parentId) && isValidId(childId) && isValidId(submissionId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+          allow list: if isParent(parentId) || isAdmin();
+          allow create: if isValidId(parentId) && isValidId(childId) && isValidId(submissionId) &&
+            isValidProofPhoto(incoming(), parentId, childId, submissionId) &&
+            incoming().createdAt == request.time &&
+            (
+              (isLinkedChild(parentId, childId) && incoming().childUid == request.auth.uid) ||
+              isParent(parentId)
+            );
+          allow update: if false;
+          allow delete: if isParent(parentId) || isAdmin();
+        }
+
+        // Immutable Wallet Ledger (Parent/Admin writes ONLY; Child reads ONLY)
+        match /walletLedger/{entryId} {
+          allow get: if isValidId(parentId) && isValidId(childId) && isValidId(entryId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+          allow list: if isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin();
+          allow create: if isValidId(parentId) && isValidId(childId) && isValidId(entryId) &&
+            (isParent(parentId) || isAdmin()) &&
+            isValidWalletLedger(incoming(), parentId, childId, entryId) &&
+            incoming().createdAt == request.time;
+          allow update, delete: if false;
+        }
+      }
+
+      // Parent Subscription (NEVER accessible to children!)
+      match /subscriptions/current {
+        allow get: if isValidId(parentId) && (isParent(parentId) || isAdmin());
+        allow list: if false;
+        allow create, update: if isValidId(parentId) &&
+          (isParent(parentId) || isAdmin()) &&
+          isValidSubscription(incoming(), parentId) &&
+          incoming().updatedAt == request.time;
+        allow delete: if isAdmin();
+      }
+
+      // Parent Notifications (NEVER accessible to children!)
+      match /notifications/{notificationId} {
+        allow get: if isValidId(parentId) && isValidId(notificationId) && (isParent(parentId) || isAdmin());
+        allow list: if isParent(parentId) || isAdmin();
+        allow create: if isValidId(parentId) && isValidId(notificationId) &&
+          isValidNotification(incoming(), parentId, notificationId) &&
+          incoming().createdAt == request.time &&
+          (
+            isParent(parentId) ||
+            isAdmin() ||
+            (isVerified() && hasChildLink() && getChildLink().parentId == parentId)
+          );
+        allow update: if isValidId(parentId) && isValidId(notificationId) &&
+          (isParent(parentId) || isAdmin()) &&
+          isValidNotification(incoming(), parentId, notificationId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isParent(parentId) || isAdmin();
+      }
+    }
+
+    // Global Missions Catalog (Signed-in read, Admin write only)
+    match /missions/{missionId} {
+      allow get: if isValidId(missionId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(missionId) &&
+        isAdmin() &&
+        isValidMission(incoming(), missionId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(missionId) &&
+        isAdmin() &&
+        isValidMission(incoming(), missionId) &&
+        incoming().missionId == existing().missionId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // Global Marketplace Products (Signed-in read, Admin full write, Parent atomic stock reserve ONLY)
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(productId) &&
+        isAdmin() &&
+        isValidProduct(incoming(), productId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) &&
+        isValidProduct(incoming(), productId) &&
+        incoming().productId == existing().productId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isVerified() &&
+            incoming().stockQuantity == existing().stockQuantity - 1 &&
+            incoming().stockQuantity >= 0 &&
+            incoming().reservedQuantity == existing().reservedQuantity + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'reservedQuantity', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Gift Orders
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isVerified() && (
+        isAdmin() ||
+        resource.data.parentId == request.auth.uid ||
+        resource.data.childUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        resource.data.parentId == request.auth.uid ||
+        resource.data.childUid == request.auth.uid
+      );
+      allow create: if isValidId(orderId) &&
+        isVerified() &&
+        isValidOrder(incoming(), orderId) &&
+        incoming().status == 'REQUESTED_BY_CHILD' &&
+        incoming().courierName == '' &&
+        incoming().trackingNumber == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isLinkedChild(incoming().parentId, incoming().childId) && incoming().childUid == request.auth.uid) ||
+          isParent(incoming().parentId)
+        );
+      allow update: if isValidId(orderId) &&
+        isValidOrder(incoming(), orderId) &&
+        incoming().orderId == existing().orderId &&
+        incoming().parentId == existing().parentId &&
+        incoming().childId == existing().childId &&
+        incoming().productId == existing().productId &&
+        incoming().priceCoins == existing().priceCoins &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().status in ['PACKING', 'DISPATCHED', 'DELIVERED', 'CANCELLED_REFUNDED'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'courierName', 'trackingNumber', 'parentNote', 'updatedAt'])
+          ) ||
+          (
+            isParent(existing().parentId) &&
+            existing().status == 'REQUESTED_BY_CHILD' &&
+            incoming().status in ['PARENT_APPROVED', 'PARENT_REJECTED'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'parentNote', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Security & Operations Audit Logs (Append-only, Admin read only)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) &&
+        isVerified() &&
+        isValidAuditLog(incoming(), logId) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Support Tickets
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isVerified() && (isAdmin() || resource.data.parentId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || resource.data.parentId == request.auth.uid);
+      allow create: if isValidId(ticketId) &&
+        isVerified() &&
+        isValidSupportTicket(incoming(), ticketId) &&
+        incoming().parentId == request.auth.uid &&
+        incoming().status == 'OPEN' &&
+        incoming().adminReply == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(ticketId) &&
+        isAdmin() &&
+        isValidSupportTicket(incoming(), ticketId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt']) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+  }
+}

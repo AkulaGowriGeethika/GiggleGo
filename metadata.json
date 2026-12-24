@@ -1,0 +1,6 @@
+{
+  "name": "GiggleGo",
+  "description": "Digital wellness and offline rewards platform for children aged 4–14 with separate Kids, Parent, and Admin applications.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

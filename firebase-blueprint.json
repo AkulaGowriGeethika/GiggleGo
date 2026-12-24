@@ -1,0 +1,369 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Minimal role record separating identity from private contact PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["PARENT", "CHILD", "ADMIN"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateContact": {
+      "title": "User Private Contact",
+      "description": "PII-isolated private email and consent metadata.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "consentAcceptedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email"]
+    },
+    "AdminGrant": {
+      "title": "Admin Grant",
+      "description": "Authorized GiggleGo administrator UID record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "PairingCode": {
+      "title": "Device Pairing Code",
+      "description": "Single-use parent-issued pairing code linking a child Google account to a child profile.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 6, "maxLength": 8, "pattern": "^[A-Z0-9]+$" },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "childName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "used": { "type": "boolean" },
+        "usedByChildUid": { "type": "string", "maxLength": 128 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "parentId", "childId", "childName", "used", "usedByChildUid", "expiresAt", "createdAt"]
+    },
+    "ChildLink": {
+      "title": "Child Device Link",
+      "description": "Authoritative mapping between a paired child UID and their parent family.",
+      "type": "object",
+      "properties": {
+        "childUid": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "pairingCode": { "type": "string", "minLength": 6, "maxLength": 8 },
+        "pairedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["childUid", "parentId", "childId", "pairingCode", "pairedAt"]
+    },
+    "ChildProfile": {
+      "title": "Child Profile",
+      "description": "Parent-controlled child profile, age tier, wallet totals, and device management status.",
+      "type": "object",
+      "properties": {
+        "childId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "age": { "type": "integer" },
+        "ageGroup": { "type": "string", "enum": ["LITTLE_EXPLORERS", "ADVENTURE_SEEKERS", "CHALLENGE_MASTERS"] },
+        "avatarKey": { "type": "string", "maxLength": 40 },
+        "interests": { "type": "array" },
+        "pairedChildUid": { "type": "string", "maxLength": 128 },
+        "deviceName": { "type": "string", "maxLength": 80 },
+        "managementMode": { "type": "string", "enum": ["UNMANAGED_MONITORING", "MANAGED_DEVICE_OWNER"] },
+        "usageAccessGranted": { "type": "boolean" },
+        "consentGranted": { "type": "boolean" },
+        "coinBalance": { "type": "integer" },
+        "pendingCoins": { "type": "integer" },
+        "redeemedCoins": { "type": "integer" },
+        "streakDays": { "type": "integer" },
+        "xpPoints": { "type": "integer" },
+        "dailyScreenLimitMins": { "type": "integer" },
+        "paused": { "type": "boolean" },
+        "pauseReason": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "childId", "parentId", "name", "age", "ageGroup", "avatarKey",
+        "interests", "pairedChildUid", "deviceName", "managementMode",
+        "usageAccessGranted", "consentGranted", "coinBalance", "pendingCoins",
+        "redeemedCoins", "streakDays", "xpPoints", "dailyScreenLimitMins",
+        "paused", "pauseReason", "createdAt", "updatedAt"
+      ]
+    },
+    "RestrictionPolicy": {
+      "title": "Restriction Policy",
+      "description": "Parent-authored screen-time and app restriction policy synced to child device.",
+      "type": "object",
+      "properties": {
+        "dailyScreenLimitMins": { "type": "integer" },
+        "bedtimeStart": { "type": "string", "maxLength": 5 },
+        "bedtimeEnd": { "type": "string", "maxLength": 5 },
+        "studyScheduleEnabled": { "type": "boolean" },
+        "studyStart": { "type": "string", "maxLength": 5 },
+        "studyEnd": { "type": "string", "maxLength": 5 },
+        "allowedApps": { "type": "array" },
+        "restrictedApps": { "type": "array" },
+        "emergencyExceptionActive": { "type": "boolean" },
+        "paused": { "type": "boolean" },
+        "policyVersion": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "dailyScreenLimitMins", "bedtimeStart", "bedtimeEnd",
+        "studyScheduleEnabled", "studyStart", "studyEnd",
+        "allowedApps", "restrictedApps", "emergencyExceptionActive",
+        "paused", "policyVersion", "updatedAt"
+      ]
+    },
+    "UsageLog": {
+      "title": "Daily Usage Log",
+      "description": "Aggregated screen-time and offline mission activity per day.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 10 },
+        "totalMinutes": { "type": "integer" },
+        "educationalMinutes": { "type": "integer" },
+        "entertainmentMinutes": { "type": "integer" },
+        "offlineMissionMinutes": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "totalMinutes", "educationalMinutes", "entertainmentMinutes", "offlineMissionMinutes", "updatedAt"]
+    },
+    "TaskSubmission": {
+      "title": "Task Submission",
+      "description": "Child mission completion evidence awaiting or resolved by parent review.",
+      "type": "object",
+      "properties": {
+        "submissionId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "childName": { "type": "string", "maxLength": 60 },
+        "childUid": { "type": "string", "maxLength": 128 },
+        "missionId": { "type": "string", "maxLength": 128 },
+        "missionTitle": { "type": "string", "maxLength": 100 },
+        "missionCategory": { "type": "string", "maxLength": 40 },
+        "rewardCoins": { "type": "integer" },
+        "proofType": { "type": "string", "enum": ["PHOTO", "PARENT_CONFIRM", "REFLECTION"] },
+        "proofNote": { "type": "string", "maxLength": 500 },
+        "hasPhoto": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "parentFeedback": { "type": "string", "maxLength": 300 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "submissionId", "parentId", "childId", "childName", "childUid",
+        "missionId", "missionTitle", "missionCategory", "rewardCoins",
+        "proofType", "proofNote", "hasPhoto", "status", "parentFeedback",
+        "reviewedBy", "idempotencyKey", "createdAt", "updatedAt"
+      ]
+    },
+    "ProofPhoto": {
+      "title": "Private Proof Photo",
+      "description": "Compressed proof photograph strictly restricted to linked parent, submitting child, and admin.",
+      "type": "object",
+      "properties": {
+        "submissionId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "childUid": { "type": "string", "maxLength": 128 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/webp"] },
+        "dataUrl": { "type": "string", "maxLength": 250000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["submissionId", "parentId", "childId", "childUid", "mimeType", "dataUrl", "createdAt"]
+    },
+    "WalletLedgerEntry": {
+      "title": "Wallet Ledger Entry",
+      "description": "Immutable append-only ledger entry recording authorized coin changes.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["MISSION_REWARD", "REDEMPTION_DEBIT", "REDEMPTION_REFUND", "PARENT_BONUS", "SUBSCRIPTION_ALLOWANCE"] },
+        "amount": { "type": "integer" },
+        "balanceAfter": { "type": "integer" },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "parentId", "childId", "type", "amount", "balanceAfter", "referenceId", "note", "createdBy", "createdAt"]
+    },
+    "Subscription": {
+      "title": "Parent Subscription",
+      "description": "Family subscription tier and monthly coin allowance. Never visible to children.",
+      "type": "object",
+      "properties": {
+        "parentId": { "type": "string", "maxLength": 128 },
+        "planId": { "type": "string", "enum": ["EXPLORER_FREE", "FAMILY_PLUS", "FAMILY_PRO"] },
+        "planName": { "type": "string", "maxLength": 60 },
+        "monthlyPriceUsd": { "type": "number" },
+        "monthlyCoinAllowance": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "CANCELLED"] },
+        "billingProviderStatus": { "type": "string", "maxLength": 60 },
+        "nextRenewalDate": { "type": "string", "maxLength": 20 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["parentId", "planId", "planName", "monthlyPriceUsd", "monthlyCoinAllowance", "status", "billingProviderStatus", "nextRenewalDate", "updatedAt"]
+    },
+    "ParentNotification": {
+      "title": "Parent Notification",
+      "description": "Alert notification scoped strictly to a parent account.",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 100 },
+        "body": { "type": "string", "maxLength": 300 },
+        "kind": { "type": "string", "enum": ["SUBMISSION", "REDEMPTION", "DEVICE", "SYSTEM"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notificationId", "parentId", "title", "body", "kind", "read", "createdAt"]
+    },
+    "Mission": {
+      "title": "Offline Mission",
+      "description": "Admin-managed real-world offline mission template.",
+      "type": "object",
+      "properties": {
+        "missionId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["Reading", "Creativity", "Fitness", "Outdoor play", "Learning", "Family activities", "Nature", "Personal responsibility"] },
+        "ageGroups": { "type": "array" },
+        "description": { "type": "string", "maxLength": 400 },
+        "voicePrompt": { "type": "string", "maxLength": 240 },
+        "rewardCoins": { "type": "integer" },
+        "estimatedMinutes": { "type": "integer" },
+        "proofType": { "type": "string", "enum": ["PHOTO", "PARENT_CONFIRM", "REFLECTION"] },
+        "difficulty": { "type": "string", "enum": ["EASY", "MEDIUM", "CHALLENGE"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "missionId", "title", "category", "ageGroups", "description",
+        "voicePrompt", "rewardCoins", "estimatedMinutes", "proofType",
+        "difficulty", "active", "createdAt", "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Marketplace Gift Product",
+      "description": "Physical reward available for GiggleCoins redemption.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 400 },
+        "category": { "type": "string", "maxLength": 40 },
+        "ageSuitability": { "type": "array" },
+        "priceCoins": { "type": "integer" },
+        "stockQuantity": { "type": "integer" },
+        "reservedQuantity": { "type": "integer" },
+        "imageUrl": { "type": "string", "maxLength": 260 },
+        "artworkKey": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "productId", "name", "description", "category", "ageSuitability",
+        "priceCoins", "stockQuantity", "reservedQuantity", "imageUrl",
+        "artworkKey", "active", "createdAt", "updatedAt"
+      ]
+    },
+    "GiftOrder": {
+      "title": "Gift Order",
+      "description": "Redemption request progressing from child request to parent approval to admin fulfillment.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "childName": { "type": "string", "maxLength": 60 },
+        "childUid": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 100 },
+        "priceCoins": { "type": "integer" },
+        "status": {
+          "type": "string",
+          "enum": ["REQUESTED_BY_CHILD", "PARENT_APPROVED", "PARENT_REJECTED", "PACKING", "DISPATCHED", "DELIVERED", "CANCELLED_REFUNDED"]
+        },
+        "parentNote": { "type": "string", "maxLength": 240 },
+        "courierName": { "type": "string", "maxLength": 80 },
+        "trackingNumber": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderId", "parentId", "childId", "childName", "childUid",
+        "productId", "productName", "priceCoins", "status", "parentNote",
+        "courierName", "trackingNumber", "createdAt", "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "Audit Log",
+      "description": "Append-only security and operations log readable only by admins.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["CHILD", "PARENT", "ADMIN"] },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetPath": { "type": "string", "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "actorUid", "actorRole", "action", "targetPath", "summary", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "Support Ticket",
+      "description": "Parent support request managed by authorized admins.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["OPEN", "IN_REVIEW", "RESOLVED"] },
+        "adminReply": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketId", "parentId", "subject", "message", "status", "adminReply", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserAccount" }, "description": "Account role registry" },
+    "/users/{uid}/private/contact": { "schema": { "$ref": "#/entities/UserPrivateContact" }, "description": "Private PII contact record" },
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminGrant" }, "description": "Authorized admin UIDs" },
+    "/pairings/{code}": { "schema": { "$ref": "#/entities/PairingCode" }, "description": "Parent-issued child pairing codes" },
+    "/childLinks/{childUid}": { "schema": { "$ref": "#/entities/ChildLink" }, "description": "Verified child-to-parent link mapping" },
+    "/families/{parentId}/children/{childId}": { "schema": { "$ref": "#/entities/ChildProfile" }, "description": "Child profiles scoped to parent" },
+    "/families/{parentId}/children/{childId}/policies/current": { "schema": { "$ref": "#/entities/RestrictionPolicy" }, "description": "Screen-time & app restriction policy" },
+    "/families/{parentId}/children/{childId}/usageLogs/{dateKey}": { "schema": { "$ref": "#/entities/UsageLog" }, "description": "Daily usage telemetry" },
+    "/families/{parentId}/children/{childId}/submissions/{submissionId}": { "schema": { "$ref": "#/entities/TaskSubmission" }, "description": "Mission proof submissions" },
+    "/families/{parentId}/children/{childId}/proofs/{submissionId}": { "schema": { "$ref": "#/entities/ProofPhoto" }, "description": "Private proof image evidence" },
+    "/families/{parentId}/children/{childId}/walletLedger/{entryId}": { "schema": { "$ref": "#/entities/WalletLedgerEntry" }, "description": "Immutable GiggleCoins transaction ledger" },
+    "/families/{parentId}/subscriptions/current": { "schema": { "$ref": "#/entities/Subscription" }, "description": "Parent subscription record" },
+    "/families/{parentId}/notifications/{notificationId}": { "schema": { "$ref": "#/entities/ParentNotification" }, "description": "Parent-scoped alerts" },
+    "/missions/{missionId}": { "schema": { "$ref": "#/entities/Mission" }, "description": "Global offline mission catalog" },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Global gift marketplace products" },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/GiftOrder" }, "description": "Gift redemption requests and orders" },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin-readable security audit trail" },
+    "/supportTickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Parent support requests" }
+  }
+}
