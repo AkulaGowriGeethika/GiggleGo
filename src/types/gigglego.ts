@@ -162,6 +162,30 @@ export interface TaskSubmission {
   updatedAt?: Timestamp;
 }
 
+export type AssignedTaskStatus = 'ASSIGNED' | 'SUBMITTED' | 'APPROVED' | 'CANCELLED';
+export type AssignedTaskPriority = 'NORMAL' | 'TODAY' | 'PRIORITY';
+
+export interface AssignedTask {
+  assignmentId: string;
+  parentId: string;
+  childId: string;
+  missionId: string;
+  title: string;
+  category: MissionCategory;
+  description: string;
+  voicePrompt: string;
+  rewardCoins: number;
+  estimatedMinutes: number;
+  proofType: ProofType;
+  dueDate: string;
+  priority: AssignedTaskPriority;
+  parentNote: string;
+  status: AssignedTaskStatus;
+  submissionId: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export interface ProofPhoto {
   submissionId: string;
   parentId: string;
@@ -202,14 +226,98 @@ export interface Subscription {
   updatedAt?: Timestamp;
 }
 
+export type ParentNotificationKind =
+  | 'SUBMISSION'
+  | 'REDEMPTION'
+  | 'DEVICE'
+  | 'SYSTEM'
+  | 'SCREEN_TIME'
+  | 'SUBSCRIPTION'
+  | 'SECURITY';
+
 export interface ParentNotification {
   notificationId: string;
   parentId: string;
   title: string;
   body: string;
-  kind: 'SUBMISSION' | 'REDEMPTION' | 'DEVICE' | 'SYSTEM';
+  kind: ParentNotificationKind;
+  deepLink?: string;
+  eventKey?: string;
+  lockScreenSummary?: string;
   read: boolean;
   createdAt?: Timestamp;
+}
+
+export type ChildNotificationKind =
+  | 'MISSION_INVITE'
+  | 'MISSION_REMINDER'
+  | 'MISSION_APPROVED'
+  | 'MISSION_FEEDBACK'
+  | 'COINS_EARNED'
+  | 'ACHIEVEMENT'
+  | 'GIFT_STATUS'
+  | 'GIFT_DELIVERY'
+  | 'DEVICE_NOTICE';
+
+export interface ChildNotification {
+  notificationId: string;
+  parentId: string;
+  childId: string;
+  ageGroup: AgeGroup;
+  title: string;
+  body: string;
+  kind: ChildNotificationKind;
+  deepLink: string;
+  eventKey: string;
+  read: boolean;
+  createdAt?: Timestamp;
+}
+
+export type AdminNotificationKind =
+  | 'NEW_ORDER'
+  | 'LOW_INVENTORY'
+  | 'FAILED_PAYMENT'
+  | 'SUBSCRIPTION_ISSUE'
+  | 'DELIVERY_EXCEPTION'
+  | 'OPERATIONAL_ALERT';
+
+export interface AdminNotification {
+  notificationId: string;
+  title: string;
+  body: string;
+  kind: AdminNotificationKind;
+  severity: 'INFO' | 'WARNING' | 'CRITICAL';
+  deepLink: string;
+  eventKey: string;
+  read: boolean;
+  createdAt?: Timestamp;
+}
+
+export interface DeviceToken {
+  tokenId: string;
+  uid: string;
+  role: UserRole;
+  platform: 'ANDROID_KIDS' | 'ANDROID_PARENT' | 'WEB_ADMIN' | 'WEB_PARENT' | 'WEB_KIDS';
+  token: string;
+  appId: string;
+  active: boolean;
+  updatedAt?: Timestamp;
+  createdAt?: Timestamp;
+}
+
+export interface NotificationPreferences {
+  uid: string;
+  pushEnabled: boolean;
+  missionReminders: boolean;
+  approvalsAndCoins: boolean;
+  giftUpdates: boolean;
+  screenTimeAlerts: boolean;
+  billingAndSecurity: boolean;
+  quietHoursEnabled: boolean;
+  quietStart: string;
+  quietEnd: string;
+  hideSensitiveLockScreen: boolean;
+  updatedAt?: Timestamp;
 }
 
 export interface Mission {

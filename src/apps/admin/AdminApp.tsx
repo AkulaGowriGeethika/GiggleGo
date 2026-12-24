@@ -3,6 +3,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import {
   Activity,
   BarChart3,
+  Bell,
   Compass,
   Database,
   LifeBuoy,
@@ -16,11 +17,13 @@ import { useAuth } from '../../context/AuthContext';
 import { formatFriendlyError } from '../../lib/firebase';
 import {
   ensureUserAccount,
+  listAdminNotificationsAsAdmin,
   listAllOrdersAsAdmin,
   listAllSupportTicketsAsAdmin,
   listAuditLogsAsAdmin,
   listMissions,
   listProducts,
+  markAdminNotificationRead,
   refundOrderAtomicAsAdmin,
   replySupportTicketAsAdmin,
   seedInitialCatalogAsAdmin,
@@ -29,6 +32,7 @@ import {
   upsertProductAsAdmin,
 } from '../../lib/gigglegoService';
 import {
+  AdminNotification,
   AGE_GROUP_LABELS,
   AgeGroup,
   AuditLog,
@@ -45,7 +49,7 @@ import {
 import { ProductVisual } from '../../components/ui/ProductVisual';
 import { useToast } from '../../components/ui/ToastProvider';
 
-type AdminTab = 'overview' | 'inventory' | 'orders' | 'missions' | 'support' | 'audit';
+type AdminTab = 'overview' | 'inventory' | 'orders' | 'missions' | 'alerts' | 'support' | 'audit';
 
 const ALL_AGE_GROUPS: AgeGroup[] = ['LITTLE_EXPLORERS', 'ADVENTURE_SEEKERS', 'CHALLENGE_MASTERS'];
 
@@ -58,6 +62,7 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
   const [missions, setMissions] = useState<Mission[]>([]);
   const [orders, setOrders] = useState<GiftOrder[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [adminAlerts, setAdminAlerts] = useState<AdminNotification[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(false);
   const [seeding, setSeeding] = useState(false);
@@ -97,18 +102,20 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
     setLoading(true);
     try {
       await ensureUserAccount('ADMIN');
-      const [pList, mList, oList, tList, logs] = await Promise.all([
+      const [pList, mList, oList, tList, logs, alerts] = await Promise.all([
         listProducts(),
         listMissions(),
         listAllOrdersAsAdmin(),
         listAllSupportTicketsAsAdmin(),
         listAuditLogsAsAdmin(),
+        listAdminNotificationsAsAdmin().catch(() => []),
       ]);
       setProducts(pList);
       setMissions(mList);
       setOrders(oList);
       setTickets(tList);
       setAuditLogs(logs);
+      setAdminAlerts(alerts);
     } catch (err) {
       notify(formatFriendlyError(err), 'error');
     } finally {
@@ -320,6 +327,7 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
     { id: 'inventory', label: 'Inventory', icon: Package },
     { id: 'orders', label: 'Fulfillment', icon: Truck },
     { id: 'missions', label: 'Missions', icon: Compass },
+    { id: 'alerts', label: 'Alerts', icon: Bell },
     { id: 'support', label: 'Support', icon: LifeBuoy },
     { id: 'audit', label: 'Audit Logs', icon: Activity },
   ];
@@ -948,6 +956,82 @@ export function AdminApp({ onExitToLauncher }: { onExitToLauncher: () => void })
                       </table>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* ADMIN OPERATIONAL ALERTS */}
+              {tab === 'alerts' && (
+                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                  <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-4">
+                    <div>
+                      <h2 className="font-display text-base font-bold text-slate-900">Operational alerts</h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Strictly admin-only queue for new gift orders, low stock, failed payments, and support escalations.
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs text-slate-600 tabular-nums">
+                      {adminAlerts.filter((a) => !a.read).length} unread
+                    </span>
+                  </div>
+                  {adminAlerts.length === 0 ? (
+                    <p className="p-8 text-sm text-slate-500 text-center">No operational alerts yet.</p>
+                  ) : (
+                    <ul className="divide-y divide-slate-100">
+                      {adminAlerts.map((a) => (
+                        <li key={a.notificationId} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <p className="text-xs font-mono text-slate-500">
+                              <span
+                                className={`font-semibold ${
+                                  a.severity === 'CRITICAL'
+                                    ? 'text-rose-700'
+                                    : a.severity === 'WARNING'
+                                      ? 'text-amber-700'
+                                      : 'text-teal-700'
+                                }`}
+                              >
+                                {a.severity}
+                              </span>{' '}
+                              · {a.kind}
+                            </p>
+                            <p className={`text-sm ${a.read ? 'text-slate-700' : 'font-semibold text-slate-900'}`}>
+                              {a.title}
+                            </p>
+                            <p className="text-xs text-slate-600">{a.body}</p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {a.deepLink && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (a.deepLink.includes('inventory')) setTab('inventory');
+                                  else if (a.deepLink.includes('support')) setTab('support');
+                                  else setTab('orders');
+                                }}
+                                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                Open
+                              </button>
+                            )}
+                            {!a.read && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await markAdminNotificationRead(a.notificationId);
+                                  setAdminAlerts((prev) =>
+                                    prev.map((x) => (x.notificationId === a.notificationId ? { ...x, read: true } : x)),
+                                  );
+                                }}
+                                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                              >
+                                Mark read
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               )}
 

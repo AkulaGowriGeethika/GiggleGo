@@ -9,6 +9,7 @@ import {
   Gift,
   LayoutDashboard,
   Link2,
+  ListTodo,
   LogOut,
   Plus,
   Shield,
@@ -18,37 +19,50 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { formatFriendlyError } from '../../lib/firebase';
 import {
+  assignTaskToChild,
   awardParentBonusCoins,
   createChildProfile,
   createSupportTicket,
+  deleteAssignedTask,
   deleteProofPhoto,
   ensureUserAccount,
   generatePairingCode,
+  getNotificationPrefs,
   getProofPhoto,
   getRestrictionPolicy,
   getSubscription,
   listActivePairingCodes,
+  listAssignedTasks,
   listChildren,
+  listDeviceTokens,
+  listMissions,
   listOrdersForParent,
   listParentNotifications,
   listParentSupportTickets,
   listSubmissions,
   listUsageLogs,
   listWalletLedger,
+  markAllParentNotificationsRead,
   markNotificationRead,
   recordUsageLog,
   reviewGiftOrderAtomic,
   reviewSubmissionAtomic,
   revokeChildDeviceLink,
+  saveNotificationPrefs,
   saveRestrictionPolicy,
+  updateAssignedTaskStatus,
   updateChildProfile,
   updateSubscriptionPlan,
 } from '../../lib/gigglegoService';
 import {
   AGE_GROUP_LABELS,
+  AssignedTask,
   AvatarKey,
   ChildProfile,
+  DeviceToken,
   GiftOrder,
+  Mission,
+  NotificationPreferences,
   PairingCode,
   ParentNotification,
   RestrictionPolicy,
@@ -60,11 +74,13 @@ import {
   WalletLedgerEntry,
 } from '../../types/gigglego';
 import { AVATAR_OPTIONS, AvatarBadge } from '../../components/ui/AvatarBadge';
+import { NotificationPreferencesPanel } from '../../components/ui/NotificationPreferencesPanel';
 import { useToast } from '../../components/ui/ToastProvider';
+import { AssignTasksPanel } from './components/AssignTasksPanel';
 import { ScreenTimePanel } from './components/ScreenTimePanel';
 import { ApprovalsAndWalletPanel } from './components/ApprovalsAndWalletPanel';
 
-type ParentTab = 'overview' | 'children' | 'screentime' | 'approvals' | 'wallet' | 'subscription';
+type ParentTab = 'overview' | 'children' | 'assign' | 'screentime' | 'approvals' | 'wallet' | 'notifications' | 'subscription';
 
 export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }) {
   const { user, authReady, signInGoogle, signingIn, logOut } = useAuth();
@@ -76,10 +92,14 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
   const [policy, setPolicy] = useState<RestrictionPolicy | null>(null);
   const [usageLogs, setUsageLogs] = useState<UsageLog[]>([]);
   const [submissions, setSubmissions] = useState<TaskSubmission[]>([]);
+  const [assignedTasks, setAssignedTasks] = useState<AssignedTask[]>([]);
+  const [missions, setMissions] = useState<Mission[]>([]);
   const [ledger, setLedger] = useState<WalletLedgerEntry[]>([]);
   const [orders, setOrders] = useState<GiftOrder[]>([]);
   const [pairings, setPairings] = useState<PairingCode[]>([]);
   const [notifications, setNotifications] = useState<ParentNotification[]>([]);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences | null>(null);
+  const [deviceTokens, setDeviceTokens] = useState<DeviceToken[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [loading, setLoading] = useState(false);
@@ -103,13 +123,16 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
     setLoading(true);
     try {
       await ensureUserAccount('PARENT');
-      const [kids, ords, codes, notifs, sub, tkts] = await Promise.all([
+      const [kids, ords, codes, notifs, sub, tkts, prefs, tokens, mList] = await Promise.all([
         listChildren(user.uid),
         listOrdersForParent(user.uid),
         listActivePairingCodes(user.uid),
         listParentNotifications(user.uid),
         getSubscription(user.uid),
         listParentSupportTickets(user.uid),
+        getNotificationPrefs(user.uid),
+        listDeviceTokens(user.uid),
+        listMissions(),
       ]);
       setChildren(kids);
       setOrders(ords);
@@ -117,6 +140,9 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
       setNotifications(notifs);
       setSubscription(sub);
       setTickets(tkts);
+      setNotifPrefs(prefs);
+      setDeviceTokens(tokens);
+      setMissions(mList);
 
       const activeId = selectedChildId && kids.some((k) => k.childId === selectedChildId)
         ? selectedChildId
@@ -124,21 +150,24 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
       setSelectedChildId(activeId);
 
       if (activeId) {
-        const [pol, logs, subs, led] = await Promise.all([
+        const [pol, logs, subs, led, asg] = await Promise.all([
           getRestrictionPolicy(user.uid, activeId),
           listUsageLogs(user.uid, activeId),
           listSubmissions(user.uid, activeId),
           listWalletLedger(user.uid, activeId),
+          listAssignedTasks(user.uid, activeId).catch(() => []),
         ]);
         setPolicy(pol);
         setUsageLogs(logs);
         setSubmissions(subs);
         setLedger(led);
+        setAssignedTasks(asg);
       } else {
         setPolicy(null);
         setUsageLogs([]);
         setSubmissions([]);
         setLedger([]);
+        setAssignedTasks([]);
       }
     } catch (err) {
       notify(formatFriendlyError(err), 'error');
@@ -269,11 +298,22 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
   const navItems: Array<{ id: ParentTab; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'children', label: 'Children', icon: Users },
+    { id: 'assign', label: 'Assign Tasks', icon: ListTodo },
     { id: 'screentime', label: 'Screen Time', icon: Clock },
     { id: 'approvals', label: 'Approvals', icon: ClipboardCheck },
     { id: 'wallet', label: 'Wallet & Gifts', icon: Gift },
+    { id: 'notifications', label: 'Alerts', icon: Bell },
     { id: 'subscription', label: 'Plan & Support', icon: CreditCard },
   ];
+
+  const openDeepLink = (deepLink?: string) => {
+    if (!deepLink) return;
+    if (deepLink.includes('approvals')) setTab('approvals');
+    else if (deepLink.includes('wallet')) setTab('wallet');
+    else if (deepLink.includes('screentime')) setTab('screentime');
+    else if (deepLink.includes('subscription')) setTab('subscription');
+    else if (deepLink.includes('children')) setTab('children');
+  };
 
   const pendingSubCount = submissions.filter((s) => s.status === 'PENDING').length;
   const pendingOrderCount = orders.filter((o) => o.status === 'REQUESTED_BY_CHILD').length;
@@ -349,16 +389,31 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setTab('children');
-              setShowAddChild(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-3.5 w-3.5" /> Add child
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setTab('notifications')}
+              className="relative min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:text-slate-900"
+              aria-label="Open notifications"
+            >
+              <Bell className="h-4 w-4" />
+              {unreadNotifs > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-teal-700 text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
+                  {unreadNotifs}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('children');
+                setShowAddChild(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add child
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto space-y-6">
@@ -665,6 +720,36 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
                 </div>
               )}
 
+              {/* ASSIGN TASKS */}
+              {tab === 'assign' &&
+                (activeChild ? (
+                  <AssignTasksPanel
+                    child={activeChild}
+                    missions={missions}
+                    assignedTasks={assignedTasks}
+                    onAssign={async (input) => {
+                      await assignTaskToChild(user.uid, activeChild, input);
+                      notify(`Task "${input.title}" allotted to ${activeChild.name}!`, 'success');
+                      await loadParentWorkspace();
+                    }}
+                    onUpdateStatus={async (assignmentId, status) => {
+                      await updateAssignedTaskStatus(user.uid, activeChild.childId, assignmentId, status);
+                      notify(`Task status updated to ${status}.`, 'info');
+                      await loadParentWorkspace();
+                    }}
+                    onDelete={async (assignmentId) => {
+                      await deleteAssignedTask(user.uid, activeChild.childId, assignmentId);
+                      notify('Assigned task removed.', 'info');
+                      await loadParentWorkspace();
+                    }}
+                    onJumpToApprovals={() => setTab('approvals')}
+                  />
+                ) : (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
+                    Add a child first to allot tasks to them.
+                  </div>
+                ))}
+
               {/* SCREEN TIME */}
               {tab === 'screentime' &&
                 (activeChild && policy ? (
@@ -756,6 +841,93 @@ export function ParentApp({ onExitToLauncher }: { onExitToLauncher: () => void }
                     Add a child to manage GiggleCoins and gifts.
                   </div>
                 ))}
+
+              {/* NOTIFICATIONS & PREFERENCES */}
+              {tab === 'notifications' && (
+                <div className="space-y-6">
+                  <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+                    <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-4">
+                      <div>
+                        <h2 className="font-display text-lg font-bold text-slate-900">Notification centre</h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Lock-screen push previews never include proof photos or sensitive family notes.
+                        </p>
+                      </div>
+                      {unreadNotifs > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await markAllParentNotificationsRead(user.uid, notifications);
+                            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+                            notify('All notifications marked read.', 'info');
+                          }}
+                          className="text-xs font-semibold text-teal-700 hover:underline whitespace-nowrap shrink-0"
+                        >
+                          Mark all read
+                        </button>
+                      )}
+                    </div>
+                    {notifications.length === 0 ? (
+                      <p className="p-8 text-sm text-slate-500 text-center">No notifications yet.</p>
+                    ) : (
+                      <ul className="divide-y divide-slate-100">
+                        {notifications.map((n) => (
+                          <li key={n.notificationId} className="px-6 py-4 flex items-start justify-between gap-4">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!n.read) {
+                                  await markNotificationRead(user.uid, n.notificationId);
+                                  setNotifications((prev) =>
+                                    prev.map((x) => (x.notificationId === n.notificationId ? { ...x, read: true } : x)),
+                                  );
+                                }
+                                openDeepLink(n.deepLink);
+                              }}
+                              className="text-left flex-1"
+                            >
+                              <p className={`text-sm ${n.read ? 'text-slate-700' : 'font-semibold text-slate-900'}`}>
+                                {n.title}
+                              </p>
+                              <p className="text-xs text-slate-600 mt-0.5">{n.body}</p>
+                              <p className="text-[11px] text-slate-500 mt-1">
+                                {n.kind} · Lock screen: {n.lockScreenSummary || 'New GiggleGo update'}
+                              </p>
+                            </button>
+                            {!n.read && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await markNotificationRead(user.uid, n.notificationId);
+                                  setNotifications((prev) =>
+                                    prev.map((x) => (x.notificationId === n.notificationId ? { ...x, read: true } : x)),
+                                  );
+                                }}
+                                className="text-xs font-medium text-teal-700 hover:underline shrink-0"
+                              >
+                                Mark read
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {notifPrefs && (
+                    <NotificationPreferencesPanel
+                      prefs={notifPrefs}
+                      deviceTokens={deviceTokens}
+                      roleLabel="parent"
+                      onSave={async (next) => {
+                        await saveNotificationPrefs(user.uid, next);
+                        setNotifPrefs({ ...next, uid: user.uid });
+                        notify('Notification preferences saved.', 'success');
+                      }}
+                    />
+                  )}
+                </div>
+              )}
 
               {/* SUBSCRIPTION & SUPPORT */}
               {tab === 'subscription' && (

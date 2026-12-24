@@ -16,15 +16,24 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AdminNotification,
+  AdminNotificationKind,
+  AgeGroup,
+  AssignedTask,
+  AssignedTaskPriority,
+  AssignedTaskStatus,
   AuditLog,
   AvatarKey,
   BOOTSTRAPPED_ADMIN_EMAIL,
   ChildLink,
+  ChildNotification,
   ChildProfile,
+  DeviceToken,
   getAgeGroupFromAge,
   GiftOrder,
   ManagementMode,
   Mission,
+  NotificationPreferences,
   OrderStatus,
   PairingCode,
   ParentNotification,
@@ -41,6 +50,7 @@ import {
   WalletLedgerEntry,
 } from '../types/gigglego';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { buildAgeAdaptiveChildNotification, DEFAULT_NOTIFICATION_PREFS } from './notifications';
 import { INITIAL_MISSIONS, INITIAL_PRODUCTS } from './seedData';
 
 function todayDateKey(): string {
@@ -347,6 +357,13 @@ export async function saveRestrictionPolicy(
       path,
       `Synced restriction policy v${nextVersion} (limit ${policy.dailyScreenLimitMins}m, paused=${policy.paused})`,
     );
+    if (policy.paused) {
+      const kidSnap = await getDoc(doc(db, `families/${parentId}/children/${childId}`));
+      if (kidSnap.exists()) {
+        const kid = kidSnap.data() as ChildProfile;
+        await emitChildNotification(parentId, childId, kid.ageGroup, { type: 'PAUSED' }, `paused_${childId}_v${nextVersion}`);
+      }
+    }
     return { ...policy, policyVersion: nextVersion };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -421,6 +438,7 @@ export async function reviewSubmissionAtomic(
   const ledgerRef = doc(db, `families/${parentId}/children/${childId}/walletLedger/led_${submissionId}`);
 
   try {
+    let approvedMeta: { ageGroup: AgeGroup; missionTitle: string; rewardCoins: number } | null = null;
     await runTransaction(db, async (tx) => {
       const subSnap = await tx.get(subRef);
       const childSnap = await tx.get(childRef);
@@ -441,6 +459,12 @@ export async function reviewSubmissionAtomic(
         reviewedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      approvedMeta = {
+        ageGroup: child.ageGroup,
+        missionTitle: sub.missionTitle,
+        rewardCoins: sub.rewardCoins,
+      };
 
       if (decision === 'APPROVED') {
         const ledgerSnap = await tx.get(ledgerRef);
@@ -469,6 +493,38 @@ export async function reviewSubmissionAtomic(
       }
     });
 
+    if (approvedMeta) {
+      const meta = approvedMeta as { ageGroup: AgeGroup; missionTitle: string; rewardCoins: number };
+      // Sync matching parent-assigned task (if this submission came from an allotment)
+      try {
+        const asgSnap = await getDocs(
+          query(
+            collection(db, `families/${parentId}/children/${childId}/assignedTasks`),
+            where('submissionId', '==', submissionId),
+            limit(5),
+          ),
+        );
+        for (const asgDoc of asgSnap.docs) {
+          await updateDoc(asgDoc.ref, {
+            status: decision === 'APPROVED' ? 'APPROVED' : 'ASSIGNED',
+            submissionId: decision === 'APPROVED' ? submissionId : '',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal: core submission approval and coin ledger already committed atomically
+      }
+      await emitChildNotification(
+        parentId,
+        childId,
+        meta.ageGroup,
+        decision === 'APPROVED'
+          ? { type: 'APPROVED', missionTitle: meta.missionTitle, coins: meta.rewardCoins }
+          : { type: 'REJECTED', missionTitle: meta.missionTitle, feedback: parentFeedback },
+        `sub_${decision.toLowerCase()}_${submissionId}`,
+      );
+    }
+
     await writeAuditLog(
       'PARENT',
       `SUBMISSION_${decision}`,
@@ -495,10 +551,12 @@ export async function awardParentBonusCoins(
   const ledgerRef = doc(db, `families/${parentId}/children/${childId}/walletLedger/${entryId}`);
 
   try {
+    let bonusAgeGroup: AgeGroup | null = null;
     await runTransaction(db, async (tx) => {
       const childSnap = await tx.get(childRef);
       if (!childSnap.exists()) throw new Error('Child profile not found.');
       const child = childSnap.data() as ChildProfile;
+      bonusAgeGroup = child.ageGroup;
       const nextBalance = child.coinBalance + cleanAmount;
       tx.update(childRef, {
         coinBalance: nextBalance,
@@ -517,6 +575,15 @@ export async function awardParentBonusCoins(
         createdAt: serverTimestamp(),
       });
     });
+    if (bonusAgeGroup) {
+      await emitChildNotification(
+        parentId,
+        childId,
+        bonusAgeGroup,
+        { type: 'BONUS', coins: cleanAmount, note },
+        `bonus_${entryId}`,
+      );
+    }
     await writeAuditLog('PARENT', 'BONUS_COINS_AWARDED', childRef.path, `Awarded +${cleanAmount} coins`);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, childRef.path);
@@ -624,6 +691,12 @@ export async function reviewGiftOrderAtomic(
 ): Promise<void> {
   const orderRef = doc(db, 'orders', orderId);
   try {
+    let notifyMeta: {
+      childId: string;
+      ageGroup: AgeGroup;
+      productName: string;
+      nextStock: number;
+    } | null = null;
     await runTransaction(db, async (tx) => {
       const orderSnap = await tx.get(orderRef);
       if (!orderSnap.exists()) throw new Error('Order not found.');
@@ -631,16 +704,21 @@ export async function reviewGiftOrderAtomic(
       if (order.parentId !== parentId) throw new Error('Unauthorized order access.');
       if (order.status !== 'REQUESTED_BY_CHILD') throw new Error('Order already processed.');
 
+      const childRef = doc(db, `families/${parentId}/children/${order.childId}`);
       if (decision === 'PARENT_REJECTED') {
+        const cSnap = await tx.get(childRef);
         tx.update(orderRef, {
           status: 'PARENT_REJECTED',
           parentNote: parentNote.trim().slice(0, 240),
           updatedAt: serverTimestamp(),
         });
+        if (cSnap.exists()) {
+          const c = cSnap.data() as ChildProfile;
+          notifyMeta = { childId: order.childId, ageGroup: c.ageGroup, productName: order.productName, nextStock: 999 };
+        }
         return;
       }
 
-      const childRef = doc(db, `families/${parentId}/children/${order.childId}`);
       const productRef = doc(db, 'products', order.productId);
       const ledgerRef = doc(db, `families/${parentId}/children/${order.childId}/walletLedger/led_ord_${orderId}`);
 
@@ -659,6 +737,9 @@ export async function reviewGiftOrderAtomic(
       }
 
       const nextBalance = child.coinBalance - order.priceCoins;
+      const nextStock = product.stockQuantity - 1;
+      notifyMeta = { childId: order.childId, ageGroup: child.ageGroup, productName: order.productName, nextStock };
+
       tx.update(orderRef, {
         status: 'PARENT_APPROVED',
         parentNote: parentNote.trim().slice(0, 240),
@@ -670,7 +751,7 @@ export async function reviewGiftOrderAtomic(
         updatedAt: serverTimestamp(),
       });
       tx.update(productRef, {
-        stockQuantity: product.stockQuantity - 1,
+        stockQuantity: nextStock,
         reservedQuantity: product.reservedQuantity + 1,
         updatedAt: serverTimestamp(),
       });
@@ -687,6 +768,39 @@ export async function reviewGiftOrderAtomic(
         createdAt: serverTimestamp(),
       });
     });
+
+    if (notifyMeta) {
+      const m = notifyMeta as { childId: string; ageGroup: AgeGroup; productName: string; nextStock: number };
+      await emitChildNotification(
+        parentId,
+        m.childId,
+        m.ageGroup,
+        decision === 'PARENT_APPROVED'
+          ? { type: 'GIFT_APPROVED', productName: m.productName }
+          : { type: 'GIFT_REJECTED', productName: m.productName },
+        `ord_${decision.toLowerCase()}_${orderId}`,
+      );
+      if (decision === 'PARENT_APPROVED') {
+        await emitAdminNotification(
+          'NEW_ORDER',
+          'INFO',
+          'New gift order ready to pack',
+          `Parent approved "${m.productName}" (Order ${orderId}).`,
+          'gigglego://admin/orders',
+          `adm_ord_${orderId}`,
+        );
+        if (m.nextStock <= 5) {
+          await emitAdminNotification(
+            'LOW_INVENTORY',
+            m.nextStock === 0 ? 'CRITICAL' : 'WARNING',
+            `Low stock: ${m.productName}`,
+            `Only ${m.nextStock} unit(s) left in marketplace inventory.`,
+            'gigglego://admin/inventory',
+            `adm_lowstock_${orderId}`,
+          );
+        }
+      }
+    }
 
     await writeAuditLog('PARENT', `ORDER_${decision}`, `orders/${orderId}`, `${decision} gift redemption ${orderId}`);
   } catch (err) {
@@ -707,6 +821,14 @@ export async function createSupportTicket(parentId: string, subject: string, mes
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    await emitAdminNotification(
+      'OPERATIONAL_ALERT',
+      'INFO',
+      'New parent support ticket',
+      subject.trim().slice(0, 140),
+      'gigglego://admin/support',
+      `adm_tkt_${ticketId}`,
+    );
     await writeAuditLog('PARENT', 'SUPPORT_TICKET_CREATED', `supportTickets/${ticketId}`, subject.slice(0, 120));
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `supportTickets/${ticketId}`);
@@ -818,17 +940,21 @@ export async function submitMissionProof(input: {
   mission: Mission;
   proofNote: string;
   photo?: { dataUrl: string; mimeType: 'image/jpeg' | 'image/webp' } | null;
+  assignmentId?: string;
 }): Promise<string> {
   const dateKey = todayDateKey();
   const safeMission = input.mission.missionId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
   const safeChild = input.childId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
-  const submissionId = `sub_${safeChild}_${safeMission}_${dateKey}`.replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeAssignment = input.assignmentId?.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  const submissionId = safeAssignment
+    ? `sub_asg_${safeAssignment}_${dateKey}`.replace(/[^a-zA-Z0-9_-]/g, '')
+    : `sub_${safeChild}_${safeMission}_${dateKey}`.replace(/[^a-zA-Z0-9_-]/g, '');
   const subPath = `families/${input.parentId}/children/${input.childId}/submissions/${submissionId}`;
 
   try {
     const existingSnap = await getDoc(doc(db, subPath));
     if (existingSnap.exists()) {
-      throw new Error('You already sent proof for this mission today!');
+      throw new Error('You already sent proof for this task today!');
     }
 
     const batch = writeBatch(db);
@@ -848,10 +974,20 @@ export async function submitMissionProof(input: {
       status: 'PENDING',
       parentFeedback: '',
       reviewedBy: '',
-      idempotencyKey: `${input.childId}_${input.mission.missionId}_${dateKey}`.slice(0, 128),
+      idempotencyKey: safeAssignment
+        ? `asg_${safeAssignment}_${dateKey}`.slice(0, 128)
+        : `${input.childId}_${input.mission.missionId}_${dateKey}`.slice(0, 128),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+
+    if (safeAssignment) {
+      batch.update(doc(db, `families/${input.parentId}/children/${input.childId}/assignedTasks/${safeAssignment}`), {
+        status: 'SUBMITTED',
+        submissionId,
+        updatedAt: serverTimestamp(),
+      });
+    }
 
     if (input.photo) {
       batch.set(doc(db, `families/${input.parentId}/children/${input.childId}/proofs/${submissionId}`), {
@@ -871,6 +1007,9 @@ export async function submitMissionProof(input: {
       parentId: input.parentId,
       title: `${input.childName} submitted a mission`,
       body: `"${input.mission.title}" is waiting for your approval (+${input.mission.rewardCoins} coins).`.slice(0, 300),
+      lockScreenSummary: 'A task submission is ready for your review.',
+      deepLink: 'gigglego://parent/approvals',
+      eventKey: `sub_${submissionId}`,
       kind: 'SUBMISSION',
       read: false,
       createdAt: serverTimestamp(),
@@ -922,6 +1061,9 @@ export async function requestGiftRedemption(input: {
       parentId: input.parentId,
       title: `${input.childName} requested a gift`,
       body: `${input.product.name} (${input.product.priceCoins} GiggleCoins) needs parent approval.`.slice(0, 300),
+      lockScreenSummary: 'A gift redemption request needs your approval.',
+      deepLink: 'gigglego://parent/wallet',
+      eventKey: `ord_req_${orderId}`,
       kind: 'REDEMPTION',
       read: false,
       createdAt: serverTimestamp(),
@@ -1088,6 +1230,34 @@ export async function updateOrderFulfillmentAsAdmin(
       parentNote: note.trim().slice(0, 240),
       updatedAt: serverTimestamp(),
     });
+    const ordSnap = await getDoc(ref);
+    if (ordSnap.exists()) {
+      const ord = ordSnap.data() as GiftOrder;
+      const kidSnap = await getDoc(doc(db, `families/${ord.parentId}/children/${ord.childId}`));
+      if (kidSnap.exists()) {
+        const kid = kidSnap.data() as ChildProfile;
+        await emitChildNotification(
+          ord.parentId,
+          ord.childId,
+          kid.ageGroup,
+          { type: 'GIFT_DELIVERY', productName: ord.productName, status },
+          `ord_fulfill_${orderId}_${status.toLowerCase()}`,
+        );
+      }
+      const pNotifId = `ntf_ord_${orderId}_${status.toLowerCase()}`.replace(/[^a-zA-Z0-9_-]/g, '');
+      await setDoc(doc(db, `families/${ord.parentId}/notifications/${pNotifId}`), {
+        notificationId: pNotifId,
+        parentId: ord.parentId,
+        title: `Order update: ${ord.productName}`,
+        body: `Status updated to ${status.replaceAll('_', ' ')}${trackingNumber ? ` (${courierName} #${trackingNumber})` : ''}.`.slice(0, 300),
+        kind: 'REDEMPTION',
+        deepLink: 'gigglego://parent/wallet',
+        eventKey: pNotifId,
+        lockScreenSummary: 'Gift order status updated',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
     await writeAuditLog('ADMIN', 'ORDER_FULFILLMENT_UPDATED', `orders/${orderId}`, `Moved order to ${status}`);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
@@ -1192,3 +1362,288 @@ export async function replySupportTicketAsAdmin(
     handleFirestoreError(err, OperationType.UPDATE, `supportTickets/${ticketId}`);
   }
 }
+
+// ---------------- SMART NOTIFICATIONS, PREFERENCES & DEVICE TOKENS ----------------
+
+export async function emitChildNotification(
+  parentId: string,
+  childId: string,
+  ageGroup: AgeGroup,
+  event: Parameters<typeof buildAgeAdaptiveChildNotification>[1],
+  eventKey: string,
+): Promise<void> {
+  const safeId = `cn_${eventKey}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+  const path = `families/${parentId}/children/${childId}/notifications/${safeId}`;
+  const draft = buildAgeAdaptiveChildNotification(ageGroup, event);
+  try {
+    await setDoc(doc(db, path), {
+      notificationId: safeId,
+      parentId,
+      childId,
+      ageGroup,
+      title: draft.title.slice(0, 100),
+      body: draft.body.slice(0, 260),
+      kind: draft.kind,
+      deepLink: draft.deepLink.slice(0, 120),
+      eventKey: eventKey.slice(0, 128),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal so core business transactions never roll back over alert writes
+  }
+}
+
+export async function listChildNotifications(parentId: string, childId: string): Promise<ChildNotification[]> {
+  const path = `families/${parentId}/children/${childId}/notifications`;
+  try {
+    const snap = await getDocs(query(collection(db, path), orderBy('createdAt', 'desc'), limit(35)));
+    return snap.docs.map((d) => d.data() as ChildNotification);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function markChildNotificationRead(
+  parentId: string,
+  childId: string,
+  notificationId: string,
+): Promise<void> {
+  const path = `families/${parentId}/children/${childId}/notifications/${notificationId}`;
+  try {
+    await updateDoc(doc(db, path), { read: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function markAllChildNotificationsRead(
+  parentId: string,
+  childId: string,
+  items: ChildNotification[],
+): Promise<void> {
+  const unread = items.filter((i) => !i.read);
+  if (unread.length === 0) return;
+  const batch = writeBatch(db);
+  for (const item of unread.slice(0, 30)) {
+    batch.update(doc(db, `families/${parentId}/children/${childId}/notifications/${item.notificationId}`), {
+      read: true,
+    });
+  }
+  await batch.commit();
+}
+
+export async function markAllParentNotificationsRead(
+  parentId: string,
+  items: ParentNotification[],
+): Promise<void> {
+  const unread = items.filter((i) => !i.read);
+  if (unread.length === 0) return;
+  const batch = writeBatch(db);
+  for (const item of unread.slice(0, 30)) {
+    batch.update(doc(db, `families/${parentId}/notifications/${item.notificationId}`), { read: true });
+  }
+  await batch.commit();
+}
+
+export async function emitAdminNotification(
+  kind: AdminNotificationKind,
+  severity: AdminNotification['severity'],
+  title: string,
+  body: string,
+  deepLink: string,
+  eventKey: string,
+): Promise<void> {
+  const safeId = `an_${eventKey}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+  try {
+    await setDoc(doc(db, 'adminNotifications', safeId), {
+      notificationId: safeId,
+      title: title.slice(0, 100),
+      body: body.slice(0, 300),
+      kind,
+      severity,
+      deepLink: deepLink.slice(0, 120),
+      eventKey: eventKey.slice(0, 128),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function listAdminNotificationsAsAdmin(): Promise<AdminNotification[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'adminNotifications'), orderBy('createdAt', 'desc'), limit(50)));
+    return snap.docs.map((d) => d.data() as AdminNotification);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'adminNotifications');
+  }
+}
+
+export async function markAdminNotificationRead(notificationId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'adminNotifications', notificationId), { read: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `adminNotifications/${notificationId}`);
+  }
+}
+
+export async function getNotificationPrefs(uid: string): Promise<NotificationPreferences> {
+  const path = `users/${uid}/notificationPrefs/current`;
+  try {
+    const snap = await getDoc(doc(db, path));
+    if (snap.exists()) return snap.data() as NotificationPreferences;
+    return DEFAULT_NOTIFICATION_PREFS(uid);
+  } catch {
+    return DEFAULT_NOTIFICATION_PREFS(uid);
+  }
+}
+
+export async function saveNotificationPrefs(
+  uid: string,
+  prefs: Omit<NotificationPreferences, 'uid' | 'updatedAt'>,
+): Promise<void> {
+  const path = `users/${uid}/notificationPrefs/current`;
+  try {
+    await setDoc(doc(db, path), {
+      ...prefs,
+      uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function listDeviceTokens(uid: string): Promise<DeviceToken[]> {
+  const path = `users/${uid}/deviceTokens`;
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(15)));
+    return snap.docs.map((d) => d.data() as DeviceToken);
+  } catch {
+    return [];
+  }
+}
+
+export async function deactivateDeviceTokenOnLogout(uid: string, tokenId: string): Promise<void> {
+  const path = `users/${uid}/deviceTokens/${tokenId}`;
+  try {
+    await updateDoc(doc(db, path), {
+      active: false,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal on logout
+  }
+}
+
+// ---------------- PARENT TASK ALLOTMENT ----------------
+
+export async function listAssignedTasks(parentId: string, childId: string): Promise<AssignedTask[]> {
+  const path = `families/${parentId}/children/${childId}/assignedTasks`;
+  try {
+    const snap = await getDocs(query(collection(db, path), orderBy('createdAt', 'desc'), limit(50)));
+    return snap.docs.map((d) => d.data() as AssignedTask);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function assignTaskToChild(
+  parentId: string,
+  child: Pick<ChildProfile, 'childId' | 'name' | 'ageGroup'>,
+  input: {
+    missionId: string;
+    title: string;
+    category: AssignedTask['category'];
+    description: string;
+    voicePrompt?: string;
+    rewardCoins: number;
+    estimatedMinutes: number;
+    proofType: AssignedTask['proofType'];
+    dueDate: string;
+    priority: AssignedTaskPriority;
+    parentNote: string;
+  },
+): Promise<AssignedTask> {
+  const assignmentId = makeShortId('asg');
+  const path = `families/${parentId}/children/${child.childId}/assignedTasks/${assignmentId}`;
+  const cleanTitle = input.title.trim().slice(0, 100);
+  const cleanDesc = input.description.trim().slice(0, 400);
+  const cleanVoice = (input.voicePrompt?.trim() || cleanDesc).slice(0, 240);
+  const cleanCoins = Math.min(500, Math.max(5, Math.round(input.rewardCoins)));
+  const cleanMinutes = Math.min(180, Math.max(5, Math.round(input.estimatedMinutes)));
+  const safeMissionId = input.missionId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) || 'custom';
+
+  const record = {
+    assignmentId,
+    parentId,
+    childId: child.childId,
+    missionId: safeMissionId,
+    title: cleanTitle,
+    category: input.category,
+    description: cleanDesc,
+    voicePrompt: cleanVoice,
+    rewardCoins: cleanCoins,
+    estimatedMinutes: cleanMinutes,
+    proofType: input.proofType,
+    dueDate: input.dueDate.trim().slice(0, 10),
+    priority: input.priority,
+    parentNote: input.parentNote.trim().slice(0, 240),
+    status: 'ASSIGNED' as AssignedTaskStatus,
+    submissionId: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, path), record);
+    await emitChildNotification(
+      parentId,
+      child.childId,
+      child.ageGroup,
+      { type: 'MISSION_INVITE', missionTitle: cleanTitle, coins: cleanCoins },
+      `asg_${assignmentId}`,
+    );
+    await writeAuditLog('PARENT', 'TASK_ASSIGNED', path, `Allotted "${cleanTitle}" (+${cleanCoins} coins) to ${child.name}`);
+    return record as unknown as AssignedTask;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAssignedTaskStatus(
+  parentId: string,
+  childId: string,
+  assignmentId: string,
+  status: AssignedTaskStatus,
+): Promise<void> {
+  const path = `families/${parentId}/children/${childId}/assignedTasks/${assignmentId}`;
+  try {
+    await updateDoc(doc(db, path), {
+      status,
+      ...(status === 'ASSIGNED' ? { submissionId: '' } : {}),
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog('PARENT', `ASSIGNED_TASK_${status}`, path, `Updated task status to ${status}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAssignedTask(
+  parentId: string,
+  childId: string,
+  assignmentId: string,
+): Promise<void> {
+  const path = `families/${parentId}/children/${childId}/assignedTasks/${assignmentId}`;
+  try {
+    await deleteDoc(doc(db, path));
+    await writeAuditLog('PARENT', 'ASSIGNED_TASK_DELETED', path, `Removed assigned task ${assignmentId}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+

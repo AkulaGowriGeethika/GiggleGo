@@ -213,6 +213,39 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAssignedTask(data, parentId, childId, assignmentId) {
+      return data.keys().hasAll([
+          'assignmentId', 'parentId', 'childId', 'missionId', 'title',
+          'category', 'description', 'voicePrompt', 'rewardCoins',
+          'estimatedMinutes', 'proofType', 'dueDate', 'priority',
+          'parentNote', 'status', 'submissionId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'assignmentId', 'parentId', 'childId', 'missionId', 'title',
+          'category', 'description', 'voicePrompt', 'rewardCoins',
+          'estimatedMinutes', 'proofType', 'dueDate', 'priority',
+          'parentNote', 'status', 'submissionId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.assignmentId == assignmentId &&
+        data.parentId == parentId &&
+        data.childId == childId &&
+        isValidId(data.missionId) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+        data.category in ['Reading', 'Creativity', 'Fitness', 'Outdoor play', 'Learning', 'Family activities', 'Nature', 'Personal responsibility'] &&
+        data.description is string && data.description.size() <= 400 &&
+        data.voicePrompt is string && data.voicePrompt.size() <= 240 &&
+        data.rewardCoins is int && data.rewardCoins >= 5 && data.rewardCoins <= 500 &&
+        data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 180 &&
+        data.proofType in ['PHOTO', 'PARENT_CONFIRM', 'REFLECTION'] &&
+        data.dueDate is string && data.dueDate.size() <= 10 &&
+        data.priority in ['NORMAL', 'TODAY', 'PRIORITY'] &&
+        data.parentNote is string && data.parentNote.size() <= 240 &&
+        data.status in ['ASSIGNED', 'SUBMITTED', 'APPROVED', 'CANCELLED'] &&
+        data.submissionId is string && data.submissionId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidProofPhoto(data, parentId, childId, submissionId) {
       return data.keys().hasAll(['submissionId', 'parentId', 'childId', 'childUid', 'mimeType', 'dataUrl', 'createdAt']) &&
         data.keys().hasOnly(['submissionId', 'parentId', 'childId', 'childUid', 'mimeType', 'dataUrl', 'createdAt']) &&
@@ -256,12 +289,86 @@ service cloud.firestore {
 
     function isValidNotification(data, parentId, notificationId) {
       return data.keys().hasAll(['notificationId', 'parentId', 'title', 'body', 'kind', 'read', 'createdAt']) &&
-        data.keys().hasOnly(['notificationId', 'parentId', 'title', 'body', 'kind', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['notificationId', 'parentId', 'title', 'body', 'kind', 'deepLink', 'eventKey', 'lockScreenSummary', 'read', 'createdAt']) &&
         data.notificationId == notificationId &&
         data.parentId == parentId &&
         data.title is string && data.title.size() <= 100 &&
         data.body is string && data.body.size() <= 300 &&
-        data.kind in ['SUBMISSION', 'REDEMPTION', 'DEVICE', 'SYSTEM'] &&
+        data.kind in ['SUBMISSION', 'REDEMPTION', 'DEVICE', 'SYSTEM', 'SCREEN_TIME', 'SUBSCRIPTION', 'SECURITY'] &&
+        (!('deepLink' in data) || (data.deepLink is string && data.deepLink.size() <= 120)) &&
+        (!('eventKey' in data) || (data.eventKey is string && data.eventKey.size() <= 128)) &&
+        (!('lockScreenSummary' in data) || (data.lockScreenSummary is string && data.lockScreenSummary.size() <= 120)) &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDeviceToken(data, uid, tokenId) {
+      return data.keys().hasAll(['tokenId', 'uid', 'role', 'platform', 'token', 'appId', 'active', 'updatedAt', 'createdAt']) &&
+        data.keys().hasOnly(['tokenId', 'uid', 'role', 'platform', 'token', 'appId', 'active', 'updatedAt', 'createdAt']) &&
+        data.tokenId == tokenId &&
+        data.uid == uid &&
+        data.role in ['CHILD', 'PARENT', 'ADMIN'] &&
+        data.platform in ['ANDROID_KIDS', 'ANDROID_PARENT', 'WEB_ADMIN', 'WEB_PARENT', 'WEB_KIDS'] &&
+        data.token is string && data.token.size() >= 10 && data.token.size() <= 512 &&
+        data.appId is string && data.appId.size() <= 80 &&
+        data.active is bool &&
+        data.updatedAt is timestamp &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotificationPrefs(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'pushEnabled', 'missionReminders', 'approvalsAndCoins',
+          'giftUpdates', 'screenTimeAlerts', 'billingAndSecurity',
+          'quietHoursEnabled', 'quietStart', 'quietEnd',
+          'hideSensitiveLockScreen', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'pushEnabled', 'missionReminders', 'approvalsAndCoins',
+          'giftUpdates', 'screenTimeAlerts', 'billingAndSecurity',
+          'quietHoursEnabled', 'quietStart', 'quietEnd',
+          'hideSensitiveLockScreen', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.pushEnabled is bool &&
+        data.missionReminders is bool &&
+        data.approvalsAndCoins is bool &&
+        data.giftUpdates is bool &&
+        data.screenTimeAlerts is bool &&
+        data.billingAndSecurity is bool &&
+        data.quietHoursEnabled is bool &&
+        data.quietStart is string && data.quietStart.size() <= 5 &&
+        data.quietEnd is string && data.quietEnd.size() <= 5 &&
+        data.hideSensitiveLockScreen is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChildNotification(data, parentId, childId, notificationId) {
+      return data.keys().hasAll(['notificationId', 'parentId', 'childId', 'ageGroup', 'title', 'body', 'kind', 'deepLink', 'eventKey', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['notificationId', 'parentId', 'childId', 'ageGroup', 'title', 'body', 'kind', 'deepLink', 'eventKey', 'read', 'createdAt']) &&
+        data.notificationId == notificationId &&
+        data.parentId == parentId &&
+        data.childId == childId &&
+        data.ageGroup in ['LITTLE_EXPLORERS', 'ADVENTURE_SEEKERS', 'CHALLENGE_MASTERS'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 260 &&
+        data.kind in ['MISSION_INVITE', 'MISSION_REMINDER', 'MISSION_APPROVED', 'MISSION_FEEDBACK', 'COINS_EARNED', 'ACHIEVEMENT', 'GIFT_STATUS', 'GIFT_DELIVERY', 'DEVICE_NOTICE'] &&
+        data.deepLink is string && data.deepLink.size() <= 120 &&
+        data.eventKey is string && data.eventKey.size() <= 128 &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminNotification(data, notificationId) {
+      return data.keys().hasAll(['notificationId', 'title', 'body', 'kind', 'severity', 'deepLink', 'eventKey', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['notificationId', 'title', 'body', 'kind', 'severity', 'deepLink', 'eventKey', 'read', 'createdAt']) &&
+        data.notificationId == notificationId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
+        data.kind in ['NEW_ORDER', 'LOW_INVENTORY', 'FAILED_PAYMENT', 'SUBSCRIPTION_ISSUE', 'DELIVERY_EXCEPTION', 'OPERATIONAL_ALERT'] &&
+        data.severity in ['INFO', 'WARNING', 'CRITICAL'] &&
+        data.deepLink is string && data.deepLink.size() <= 120 &&
+        data.eventKey is string && data.eventKey.size() <= 128 &&
         data.read is bool &&
         data.createdAt is timestamp;
     }
@@ -409,6 +516,39 @@ service cloud.firestore {
         allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
         allow list: if false;
         allow create, update: if isValidId(uid) && isVerified() && request.auth.uid == uid && isValidPrivateContact(incoming());
+        allow delete: if isAdmin() || (isValidId(uid) && isVerified() && request.auth.uid == uid);
+      }
+
+      // Secure FCM Device Tokens (owner or admin only; never readable by other users)
+      match /deviceTokens/{tokenId} {
+        allow get: if isValidId(uid) && isValidId(tokenId) && isVerified() && (request.auth.uid == uid || isAdmin());
+        allow list: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+        allow create: if isValidId(uid) && isValidId(tokenId) &&
+          isVerified() &&
+          request.auth.uid == uid &&
+          isValidDeviceToken(incoming(), uid, tokenId) &&
+          (incoming().role in ['CHILD', 'PARENT'] || (incoming().role == 'ADMIN' && isAdmin())) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(uid) && isValidId(tokenId) &&
+          isVerified() &&
+          request.auth.uid == uid &&
+          isValidDeviceToken(incoming(), uid, tokenId) &&
+          incoming().role == existing().role &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['token', 'active', 'updatedAt']);
+        allow delete: if isValidId(uid) && isValidId(tokenId) && isVerified() && (request.auth.uid == uid || isAdmin());
+      }
+
+      // User Notification Preferences & Quiet Hours
+      match /notificationPrefs/current {
+        allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+        allow list: if false;
+        allow create, update: if isValidId(uid) && isVerified() &&
+          request.auth.uid == uid &&
+          isValidNotificationPrefs(incoming(), uid) &&
+          incoming().updatedAt == request.time;
         allow delete: if isAdmin() || (isValidId(uid) && isVerified() && request.auth.uid == uid);
       }
     }
@@ -572,6 +712,39 @@ service cloud.firestore {
           allow delete: if isParent(parentId) || isAdmin();
         }
 
+        // Parent-Allotted Tasks (ONLY parent creates/cancels/approves; child can mark SUBMITTED when attaching proof)
+        match /assignedTasks/{assignmentId} {
+          allow get: if isValidId(parentId) && isValidId(childId) && isValidId(assignmentId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+          allow list: if isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin();
+          allow create: if isValidId(parentId) && isValidId(childId) && isValidId(assignmentId) &&
+            (isParent(parentId) || isAdmin()) &&
+            isValidAssignedTask(incoming(), parentId, childId, assignmentId) &&
+            incoming().status == 'ASSIGNED' &&
+            incoming().submissionId == '' &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(parentId) && isValidId(childId) && isValidId(assignmentId) &&
+            isValidAssignedTask(incoming(), parentId, childId, assignmentId) &&
+            incoming().assignmentId == existing().assignmentId &&
+            incoming().parentId == existing().parentId &&
+            incoming().childId == existing().childId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            (
+              isAdmin() ||
+              isParent(parentId) ||
+              (
+                isLinkedChild(parentId, childId) &&
+                existing().status == 'ASSIGNED' &&
+                incoming().status == 'SUBMITTED' &&
+                incoming().submissionId.size() >= 4 &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submissionId', 'updatedAt'])
+              )
+            );
+          allow delete: if isParent(parentId) || isAdmin();
+        }
+
         // Private Proof Photographs (strictly restricted to linked parent, submitting child, or admin)
         match /proofs/{submissionId} {
           allow get: if isValidId(parentId) && isValidId(childId) && isValidId(submissionId) &&
@@ -598,6 +771,23 @@ service cloud.firestore {
             isValidWalletLedger(incoming(), parentId, childId, entryId) &&
             incoming().createdAt == request.time;
           allow update, delete: if false;
+        }
+
+        // Age-adaptive Kids Notifications (Parent/Admin create; linked child reads & marks read)
+        match /notifications/{notificationId} {
+          allow get: if isValidId(parentId) && isValidId(childId) && isValidId(notificationId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin());
+          allow list: if isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin();
+          allow create: if isValidId(parentId) && isValidId(childId) && isValidId(notificationId) &&
+            (isParent(parentId) || isAdmin()) &&
+            isValidChildNotification(incoming(), parentId, childId, notificationId) &&
+            incoming().read == false &&
+            incoming().createdAt == request.time;
+          allow update: if isValidId(parentId) && isValidId(childId) && isValidId(notificationId) &&
+            (isParent(parentId) || isLinkedChild(parentId, childId) || isAdmin()) &&
+            isValidChildNotification(incoming(), parentId, childId, notificationId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+          allow delete: if isParent(parentId) || isAdmin();
         }
       }
 
@@ -754,6 +944,22 @@ service cloud.firestore {
         isValidSupportTicket(incoming(), ticketId) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt']) &&
         incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // Admin Operational Notifications (Strictly Admin-readable; never exposed to parents or children)
+    match /adminNotifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(notificationId) &&
+        isVerified() &&
+        isValidAdminNotification(incoming(), notificationId) &&
+        incoming().read == false &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId) &&
+        isAdmin() &&
+        isValidAdminNotification(incoming(), notificationId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']);
       allow delete: if isAdmin();
     }
   }

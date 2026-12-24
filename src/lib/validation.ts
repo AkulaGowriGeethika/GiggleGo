@@ -77,3 +77,25 @@ export const supportTicketSchema = z.object({
   subject: z.string().trim().min(3, 'Enter a short subject.').max(120),
   message: z.string().trim().min(5, 'Describe your issue.').max(600),
 });
+
+export const assignedTaskFormSchema = z.object({
+  title: z.string().trim().min(2, 'Enter a task title.').max(100),
+  category: z.enum([
+    'Reading',
+    'Creativity',
+    'Fitness',
+    'Outdoor play',
+    'Learning',
+    'Family activities',
+    'Nature',
+    'Personal responsibility',
+  ]),
+  description: z.string().trim().min(4, 'Add a short instruction for your child.').max(400),
+  voicePrompt: z.string().trim().max(240).optional(),
+  rewardCoins: z.coerce.number().int().min(5, 'Minimum 5 coins.').max(500, 'Maximum 500 coins.'),
+  estimatedMinutes: z.coerce.number().int().min(5).max(180),
+  proofType: z.enum(['PHOTO', 'PARENT_CONFIRM', 'REFLECTION']),
+  dueDate: z.string().trim().max(10),
+  priority: z.enum(['NORMAL', 'TODAY', 'PRIORITY']),
+  parentNote: z.string().trim().max(240),
+});

@@ -237,6 +237,20 @@ export function PortalLauncher({ onOpenPortal }: PortalLauncherProps) {
                   <strong>Android Enterprise:</strong> Strong non-bypassable blocking requires provisioning a factory-reset Android device with a Device Policy Controller (DPC) in Device Owner mode.
                 </p>
               </div>
+
+              <div className="rounded-xl border border-teal-200 bg-teal-50 p-4 space-y-1.5 text-teal-950">
+                <p className="font-semibold">4. Native Android apps & FCM push backend</p>
+                <p className="font-mono text-[11px]">
+                  /android/app-kids — com.gigglego.kids (Kotlin + Jetpack Compose)<br />
+                  /android/app-parent — com.gigglego.parent (Kotlin + Jetpack Compose)<br />
+                  /android/core — Shared models, quiet hours, channels & age-adaptive copy<br />
+                  /backend/fcm-service — Standalone Node.js FCM notification sender<br />
+                  /docs/ — Build, keystore signing, APK/AAB & FCM test guides
+                </p>
+                <p className="pt-1">
+                  Signed APK/AAB builds require Android Studio or Gradle with JDK 17+ and your own <span className="font-mono">google-services.json</span> files. Live FCM push requires deploying <span className="font-mono">/backend/fcm-service</span> to a Firebase-enabled Cloud Run project.
+                </p>
+              </div>
             </div>
           </div>
         </div>

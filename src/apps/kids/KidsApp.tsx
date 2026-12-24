@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Award,
+  Bell,
   CheckCircle2,
   Clock,
   Coins,
@@ -14,37 +15,50 @@ import {
   Target,
   User,
   Volume2,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { formatFriendlyError } from '../../lib/firebase';
 import {
   claimPairingCodeAtomic,
   getChildProfile,
+  getNotificationPrefs,
   getRestrictionPolicy,
+  listAssignedTasks,
+  listChildNotifications,
+  listDeviceTokens,
   listMissions,
   listOrdersForChild,
   listProducts,
   listSubmissions,
   listWalletLedger,
+  markAllChildNotificationsRead,
+  markChildNotificationRead,
   requestGiftRedemption,
+  saveNotificationPrefs,
   submitMissionProof,
   updateChildAvatar,
 } from '../../lib/gigglegoService';
 import {
   AGE_GROUP_LABELS,
+  AssignedTask,
   AvatarKey,
+  ChildNotification,
   ChildProfile,
+  DeviceToken,
   GENERATED_ASSETS,
   GiftOrder,
   MISSION_CATEGORIES,
   Mission,
   MissionCategory,
+  NotificationPreferences,
   Product,
   RestrictionPolicy,
   TaskSubmission,
   WalletLedgerEntry,
 } from '../../types/gigglego';
 import { AVATAR_OPTIONS, AvatarBadge } from '../../components/ui/AvatarBadge';
+import { NotificationPreferencesPanel } from '../../components/ui/NotificationPreferencesPanel';
 import { ProductVisual } from '../../components/ui/ProductVisual';
 import { useToast } from '../../components/ui/ToastProvider';
 import { MissionModal } from './components/MissionModal';
@@ -62,16 +76,23 @@ export function KidsApp() {
   const [child, setChild] = useState<ChildProfile | null>(null);
   const [policy, setPolicy] = useState<RestrictionPolicy | null>(null);
   const [missions, setMissions] = useState<Mission[]>([]);
+  const [assignedTasks, setAssignedTasks] = useState<AssignedTask[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [submissions, setSubmissions] = useState<TaskSubmission[]>([]);
   const [ledger, setLedger] = useState<WalletLedgerEntry[]>([]);
   const [orders, setOrders] = useState<GiftOrder[]>([]);
+  const [notifications, setNotifications] = useState<ChildNotification[]>([]);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences | null>(null);
+  const [deviceTokens, setDeviceTokens] = useState<DeviceToken[]>([]);
+  const [showNotifDrawer, setShowNotifDrawer] = useState(false);
+  const [notifTab, setNotifTab] = useState<'inbox' | 'settings'>('inbox');
   const [loadingData, setLoadingData] = useState(false);
   const [loadError, setLoadError] = useState('');
 
   const [activeTab, setActiveTab] = useState<KidsTab>('home');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | MissionCategory>('ALL');
   const [selectedMission, setSelectedMission] = useState<Mission | null>(null);
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | undefined>(undefined);
   const [requestingGiftId, setRequestingGiftId] = useState<string | null>(null);
   const [celebrationText, setCelebrationText] = useState<string | null>(null);
 
@@ -80,7 +101,7 @@ export function KidsApp() {
     setLoadingData(true);
     setLoadError('');
     try {
-      const [profile, pol, mList, pList, subs, led, ord] = await Promise.all([
+      const [profile, pol, mList, pList, subs, led, ord, notifs, prefs, tokens, asg] = await Promise.all([
         getChildProfile(childLink.parentId, childLink.childId),
         getRestrictionPolicy(childLink.parentId, childLink.childId),
         listMissions(),
@@ -88,6 +109,10 @@ export function KidsApp() {
         listSubmissions(childLink.parentId, childLink.childId),
         listWalletLedger(childLink.parentId, childLink.childId),
         listOrdersForChild(user.uid),
+        listChildNotifications(childLink.parentId, childLink.childId).catch(() => []),
+        getNotificationPrefs(user.uid),
+        listDeviceTokens(user.uid),
+        listAssignedTasks(childLink.parentId, childLink.childId).catch(() => []),
       ]);
       setChild(profile);
       setPolicy(pol);
@@ -96,6 +121,10 @@ export function KidsApp() {
       setSubmissions(subs);
       setLedger(led);
       setOrders(ord);
+      setNotifications(notifs);
+      setNotifPrefs(prefs);
+      setDeviceTokens(tokens);
+      setAssignedTasks(asg.filter((t) => t.status !== 'CANCELLED'));
     } catch (err) {
       setLoadError(formatFriendlyError(err));
     } finally {
@@ -179,6 +208,23 @@ export function KidsApp() {
     window.setTimeout(() => setCelebrationText(null), 3200);
   };
 
+  const openAssignedTask = (task: AssignedTask) => {
+    setSelectedAssignmentId(task.assignmentId);
+    setSelectedMission({
+      missionId: task.missionId || 'custom',
+      title: task.title,
+      category: task.category,
+      ageGroups: [ageGroup],
+      description: task.parentNote ? `${task.description} (${task.parentNote})` : task.description,
+      voicePrompt: task.voicePrompt || task.description,
+      rewardCoins: task.rewardCoins,
+      estimatedMinutes: task.estimatedMinutes,
+      proofType: task.proofType,
+      difficulty: task.priority === 'PRIORITY' ? 'CHALLENGE' : 'EASY',
+      active: true,
+    });
+  };
+
   const handleSubmitProof = async (
     mission: Mission,
     proofNote: string,
@@ -194,8 +240,10 @@ export function KidsApp() {
         mission,
         proofNote,
         photo,
+        assignmentId: selectedAssignmentId,
       });
       setSelectedMission(null);
+      setSelectedAssignmentId(undefined);
       triggerCelebration(`Woohoo! Sent to your parent for +${mission.rewardCoins} GiggleCoins!`);
       await loadKidsData();
     } catch (err) {
@@ -432,7 +480,20 @@ export function KidsApp() {
             ))}
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowNotifDrawer(true)}
+              className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              aria-label="Open notifications"
+            >
+              <Bell className="h-4 w-4" />
+              {notifications.some((n) => !n.read) && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
+                  {notifications.filter((n) => !n.read).length}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('rewards')}
@@ -463,6 +524,76 @@ export function KidsApp() {
               <span>{child.pauseReason || 'Take a real-world break and check back later.'}</span>
             </div>
           </div>
+        )}
+
+        {/* Assigned by Parent (shown on Home & Missions views) */}
+        {(activeTab === 'home' || activeTab === 'missions') && assignedTasks.some((t) => t.status === 'ASSIGNED' || t.status === 'SUBMITTED') && (
+          <section className="rounded-2xl border border-teal-200 bg-white p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                  {isLittle ? 'Special Adventures for You!' : isMaster ? 'Assigned goals' : 'Assigned by your parent'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Finish these first to earn bonus GiggleCoins.
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-teal-700 tabular-nums shrink-0">
+                {assignedTasks.filter((t) => t.status === 'ASSIGNED').length} to do
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {assignedTasks
+                .filter((t) => t.status === 'ASSIGNED' || t.status === 'SUBMITTED')
+                .map((task) => {
+                  const waiting = task.status === 'SUBMITTED';
+                  return (
+                    <button
+                      key={task.assignmentId}
+                      type="button"
+                      disabled={waiting}
+                      onClick={() => openAssignedTask(task)}
+                      className={`rounded-2xl border p-4 text-left transition-colors flex flex-col justify-between ${
+                        waiting
+                          ? 'border-amber-200 bg-amber-50/40 cursor-default'
+                          : 'border-slate-200 bg-slate-50/40 hover:border-teal-500'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500 flex flex-wrap items-center gap-1.5">
+                          <span>{task.category}</span>
+                          {task.dueDate && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="tabular-nums">Due {task.dueDate}</span>
+                            </>
+                          )}
+                          {task.priority === 'PRIORITY' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-rose-700 font-semibold">Priority</span>
+                            </>
+                          )}
+                        </p>
+                        <h3 className="font-display text-base font-bold text-slate-900 mt-1">{task.title}</h3>
+                        <p className="text-xs text-slate-600 mt-1 line-clamp-2">{task.description}</p>
+                        {task.parentNote && (
+                          <p className="text-xs text-teal-800 mt-1.5 font-medium">&ldquo;{task.parentNote}&rdquo;</p>
+                        )}
+                      </div>
+                      <div className="mt-4 pt-3 border-t border-slate-200/70 flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1 text-sm font-bold text-amber-800 tabular-nums">
+                          <Coins className="h-3.5 w-3.5 text-amber-600" /> +{task.rewardCoins}
+                        </span>
+                        <span className={`text-xs font-semibold ${waiting ? 'text-amber-700' : 'text-teal-700'}`}>
+                          {waiting ? 'Sent to parent' : 'Start task'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+            </div>
+          </section>
         )}
 
         {/* HOME VIEW (strictly adapted per age band) */}
@@ -1114,10 +1245,134 @@ export function KidsApp() {
         <MissionModal
           mission={selectedMission}
           ageGroup={ageGroup}
-          alreadySubmittedToday={submittedTodaySet.has(selectedMission.missionId)}
-          onClose={() => setSelectedMission(null)}
+          alreadySubmittedToday={!selectedAssignmentId && submittedTodaySet.has(selectedMission.missionId)}
+          onClose={() => {
+            setSelectedMission(null);
+            setSelectedAssignmentId(undefined);
+          }}
           onSubmit={(note, photo) => handleSubmitProof(selectedMission, note, photo)}
         />
+      )}
+
+      {/* Kid-Safe Notification Centre Drawer */}
+      {showNotifDrawer && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white h-full flex flex-col border-l border-slate-200">
+            <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Bell className="h-4 w-4 text-teal-700" />
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  {isLittle ? 'My Messages' : 'Notifications'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNotifDrawer(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+                aria-label="Close notifications"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="px-5 pt-3 flex items-center justify-between border-b border-slate-100">
+              <div className="flex gap-5">
+                <button
+                  type="button"
+                  onClick={() => setNotifTab('inbox')}
+                  className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
+                    notifTab === 'inbox' ? 'border-teal-700 text-slate-900' : 'border-transparent text-slate-500'
+                  }`}
+                >
+                  Inbox
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNotifTab('settings')}
+                  className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
+                    notifTab === 'settings' ? 'border-teal-700 text-slate-900' : 'border-transparent text-slate-500'
+                  }`}
+                >
+                  Preferences
+                </button>
+              </div>
+              {notifTab === 'inbox' && notifications.some((n) => !n.read) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await markAllChildNotificationsRead(childLink.parentId, childLink.childId, notifications);
+                    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+                    notify('All messages marked read.', 'info');
+                  }}
+                  className="pb-2.5 text-xs font-semibold text-teal-700 hover:underline"
+                >
+                  Mark all read
+                </button>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5">
+              {notifTab === 'inbox' ? (
+                notifications.length === 0 ? (
+                  <p className="text-sm text-slate-500 text-center py-10">
+                    {isLittle ? 'No messages yet. Complete an adventure!' : 'You are all caught up.'}
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {notifications.map((n) => (
+                      <li key={n.notificationId} className="py-3.5 space-y-1.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!n.read) {
+                                await markChildNotificationRead(childLink.parentId, childLink.childId, n.notificationId);
+                                setNotifications((prev) =>
+                                  prev.map((x) => (x.notificationId === n.notificationId ? { ...x, read: true } : x)),
+                                );
+                              }
+                              const link = n.deepLink || '';
+                              if (link.includes('shop')) setActiveTab('shop');
+                              else if (link.includes('rewards')) setActiveTab('rewards');
+                              else if (link.includes('missions')) setActiveTab('missions');
+                              else setActiveTab('home');
+                              setShowNotifDrawer(false);
+                            }}
+                            className="text-left flex-1"
+                          >
+                            <p className={`text-sm ${n.read ? 'text-slate-700' : 'font-bold text-slate-900'}`}>
+                              {n.title}
+                            </p>
+                            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{n.body}</p>
+                            <p className="text-[11px] text-teal-700 font-medium mt-1">
+                              {n.kind.replaceAll('_', ' ')}
+                            </p>
+                          </button>
+                          {!n.read && (
+                            <span className="mt-1.5 text-[10px] font-semibold text-amber-700 shrink-0">NEW</span>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              ) : (
+                notifPrefs && (
+                  <NotificationPreferencesPanel
+                    prefs={notifPrefs}
+                    deviceTokens={deviceTokens}
+                    roleLabel="child"
+                    onSave={async (next) => {
+                      await saveNotificationPrefs(user.uid, next);
+                      setNotifPrefs({ ...next, uid: user.uid });
+                      notify('Notification preferences saved.', 'success');
+                    }}
+                  />
+                )
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

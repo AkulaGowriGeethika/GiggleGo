@@ -1,0 +1,2 @@
+-keep class com.gigglego.core.model.** { *; }
+-dontwarn com.google.firebase.**

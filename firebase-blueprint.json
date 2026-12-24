@@ -170,6 +170,37 @@
         "reviewedBy", "idempotencyKey", "createdAt", "updatedAt"
       ]
     },
+    "AssignedTask": {
+      "title": "Parent-Allotted Task",
+      "description": "Catalog or custom offline task explicitly assigned by a parent to a specific child.",
+      "type": "object",
+      "properties": {
+        "assignmentId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "missionId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["Reading", "Creativity", "Fitness", "Outdoor play", "Learning", "Family activities", "Nature", "Personal responsibility"] },
+        "description": { "type": "string", "maxLength": 400 },
+        "voicePrompt": { "type": "string", "maxLength": 240 },
+        "rewardCoins": { "type": "integer" },
+        "estimatedMinutes": { "type": "integer" },
+        "proofType": { "type": "string", "enum": ["PHOTO", "PARENT_CONFIRM", "REFLECTION"] },
+        "dueDate": { "type": "string", "maxLength": 10 },
+        "priority": { "type": "string", "enum": ["NORMAL", "TODAY", "PRIORITY"] },
+        "parentNote": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["ASSIGNED", "SUBMITTED", "APPROVED", "CANCELLED"] },
+        "submissionId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "assignmentId", "parentId", "childId", "missionId", "title",
+        "category", "description", "voicePrompt", "rewardCoins",
+        "estimatedMinutes", "proofType", "dueDate", "priority",
+        "parentNote", "status", "submissionId", "createdAt", "updatedAt"
+      ]
+    },
     "ProofPhoto": {
       "title": "Private Proof Photo",
       "description": "Compressed proof photograph strictly restricted to linked parent, submitting child, and admin.",
@@ -344,11 +375,86 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ticketId", "parentId", "subject", "message", "status", "adminReply", "createdAt", "updatedAt"]
+    },
+    "DeviceToken": {
+      "title": "FCM Device Token",
+      "description": "Device push notification token bound strictly to the authenticated account.",
+      "type": "object",
+      "properties": {
+        "tokenId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["CHILD", "PARENT", "ADMIN"] },
+        "platform": { "type": "string", "enum": ["ANDROID_KIDS", "ANDROID_PARENT", "WEB_ADMIN", "WEB_PARENT", "WEB_KIDS"] },
+        "token": { "type": "string", "minLength": 10, "maxLength": 512 },
+        "appId": { "type": "string", "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tokenId", "uid", "role", "platform", "token", "appId", "active", "createdAt", "updatedAt"]
+    },
+    "NotificationPreferences": {
+      "title": "Notification Preferences",
+      "description": "Per-user push notification categories, quiet hours, and lock-screen privacy toggle.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "pushEnabled": { "type": "boolean" },
+        "missionReminders": { "type": "boolean" },
+        "approvalsAndCoins": { "type": "boolean" },
+        "giftUpdates": { "type": "boolean" },
+        "screenTimeAlerts": { "type": "boolean" },
+        "billingAndSecurity": { "type": "boolean" },
+        "quietHoursEnabled": { "type": "boolean" },
+        "quietStart": { "type": "string", "maxLength": 5 },
+        "quietEnd": { "type": "string", "maxLength": 5 },
+        "hideSensitiveLockScreen": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "pushEnabled", "missionReminders", "approvalsAndCoins", "giftUpdates", "screenTimeAlerts", "billingAndSecurity", "quietHoursEnabled", "quietStart", "quietEnd", "hideSensitiveLockScreen", "updatedAt"]
+    },
+    "ChildNotification": {
+      "title": "Child Notification",
+      "description": "Age-adaptive in-app and push notification routed strictly to one child profile.",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "childId": { "type": "string", "maxLength": 128 },
+        "ageGroup": { "type": "string", "enum": ["LITTLE_EXPLORERS", "ADVENTURE_SEEKERS", "CHALLENGE_MASTERS"] },
+        "title": { "type": "string", "maxLength": 100 },
+        "body": { "type": "string", "maxLength": 260 },
+        "kind": { "type": "string", "enum": ["MISSION_INVITE", "MISSION_REMINDER", "MISSION_APPROVED", "MISSION_FEEDBACK", "COINS_EARNED", "ACHIEVEMENT", "GIFT_STATUS", "GIFT_DELIVERY", "DEVICE_NOTICE"] },
+        "deepLink": { "type": "string", "maxLength": 120 },
+        "eventKey": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notificationId", "parentId", "childId", "ageGroup", "title", "body", "kind", "deepLink", "eventKey", "read", "createdAt"]
+    },
+    "AdminNotification": {
+      "title": "Admin Operational Notification",
+      "description": "Operations alert restricted exclusively to authorized administrators.",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 100 },
+        "body": { "type": "string", "maxLength": 300 },
+        "kind": { "type": "string", "enum": ["NEW_ORDER", "LOW_INVENTORY", "FAILED_PAYMENT", "SUBSCRIPTION_ISSUE", "DELIVERY_EXCEPTION", "OPERATIONAL_ALERT"] },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "deepLink": { "type": "string", "maxLength": 120 },
+        "eventKey": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notificationId", "title", "body", "kind", "severity", "deepLink", "eventKey", "read", "createdAt"]
     }
   },
   "firestore": {
     "/users/{uid}": { "schema": { "$ref": "#/entities/UserAccount" }, "description": "Account role registry" },
     "/users/{uid}/private/contact": { "schema": { "$ref": "#/entities/UserPrivateContact" }, "description": "Private PII contact record" },
+    "/users/{uid}/deviceTokens/{tokenId}": { "schema": { "$ref": "#/entities/DeviceToken" }, "description": "Registered FCM device tokens" },
+    "/users/{uid}/notificationPrefs/current": { "schema": { "$ref": "#/entities/NotificationPreferences" }, "description": "User notification settings and quiet hours" },
     "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminGrant" }, "description": "Authorized admin UIDs" },
     "/pairings/{code}": { "schema": { "$ref": "#/entities/PairingCode" }, "description": "Parent-issued child pairing codes" },
     "/childLinks/{childUid}": { "schema": { "$ref": "#/entities/ChildLink" }, "description": "Verified child-to-parent link mapping" },
@@ -356,14 +462,17 @@
     "/families/{parentId}/children/{childId}/policies/current": { "schema": { "$ref": "#/entities/RestrictionPolicy" }, "description": "Screen-time & app restriction policy" },
     "/families/{parentId}/children/{childId}/usageLogs/{dateKey}": { "schema": { "$ref": "#/entities/UsageLog" }, "description": "Daily usage telemetry" },
     "/families/{parentId}/children/{childId}/submissions/{submissionId}": { "schema": { "$ref": "#/entities/TaskSubmission" }, "description": "Mission proof submissions" },
+    "/families/{parentId}/children/{childId}/assignedTasks/{assignmentId}": { "schema": { "$ref": "#/entities/AssignedTask" }, "description": "Parent-allotted tasks for a specific child" },
     "/families/{parentId}/children/{childId}/proofs/{submissionId}": { "schema": { "$ref": "#/entities/ProofPhoto" }, "description": "Private proof image evidence" },
     "/families/{parentId}/children/{childId}/walletLedger/{entryId}": { "schema": { "$ref": "#/entities/WalletLedgerEntry" }, "description": "Immutable GiggleCoins transaction ledger" },
+    "/families/{parentId}/children/{childId}/notifications/{notificationId}": { "schema": { "$ref": "#/entities/ChildNotification" }, "description": "Age-adaptive child notifications" },
     "/families/{parentId}/subscriptions/current": { "schema": { "$ref": "#/entities/Subscription" }, "description": "Parent subscription record" },
     "/families/{parentId}/notifications/{notificationId}": { "schema": { "$ref": "#/entities/ParentNotification" }, "description": "Parent-scoped alerts" },
     "/missions/{missionId}": { "schema": { "$ref": "#/entities/Mission" }, "description": "Global offline mission catalog" },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Global gift marketplace products" },
     "/orders/{orderId}": { "schema": { "$ref": "#/entities/GiftOrder" }, "description": "Gift redemption requests and orders" },
     "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin-readable security audit trail" },
-    "/supportTickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Parent support requests" }
+    "/supportTickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Parent support requests" },
+    "/adminNotifications/{notificationId}": { "schema": { "$ref": "#/entities/AdminNotification" }, "description": "Admin-only operational alerts" }
   }
 }

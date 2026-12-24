@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.GiggleGoKids" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#059669</item>
+    </style>
+
+    <style name="Theme.GiggleGoKids.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#ECFDF5</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_kids</item>
+        <item name="postSplashScreenTheme">@style/Theme.GiggleGoKids</item>
+    </style>
+</resources>
